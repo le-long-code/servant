@@ -1,21 +1,26 @@
 # SERVANT — SERvers for Agent Native Teams
 
-> Multi-language minimal server templates, Coolify `docker-compose` deployment configurations, and container benchmark suite for Node.js, Python, Go, and PHP.
+> Multi-language server templates (Stdlib & Production frameworks), Coolify `docker-compose` deployment configurations, and container benchmark suite for Node.js, Python, Go, and PHP.
 
-SERVANT helps engineering teams and autonomous AI agents scaffold, inspect, benchmark, and deploy ultra-minimal JSON API servers across multiple hosting profiles without framework bloat.
+SERVANT helps engineering teams and autonomous AI agents scaffold, inspect, benchmark, and deploy ultra-minimal JSON API servers—and compare them side-by-side against production frameworks—across Coolify and serverless hosting tiers.
 
-## V1 Capabilities
+## Capabilities (V1 Stdlib + V1.1 Production Variants)
 
-- **Four Pre-Configured LTS Runtime Templates**:
-  - **Node.js 26 LTS** (`node:26-alpine`) — Zero-dependency `node:http` server (`14` lines)
-  - **Python 3.15** (`python:3.15-slim`) — Zero-dependency `ThreadingHTTPServer` (`21` lines)
-  - **Go 1.27** (`golang:1.27-alpine` + `alpine:3.25`) — Static binary `net/http` server (`29` lines)
-  - **PHP 8.6** (`php:8.6-cli-alpine`) — Zero-dependency built-in SAPI server (`9` lines)
+- **Four Minimal Stdlib LTS Templates (V1)**:
+  - **Node.js 26 LTS** (`node:26-alpine`) — Zero-dependency `node:http` server (`templates/node`)
+  - **Python 3.15** (`python:3.15-slim`) — Zero-dependency `ThreadingHTTPServer` (`templates/python`)
+  - **Go 1.27** (`golang:1.27-alpine` + `alpine:3.25`) — Static binary `net/http` server (`templates/go`)
+  - **PHP 8.6** (`php:8.6-cli-alpine`) — Zero-dependency built-in SAPI server (`templates/php`)
+- **Five Production Framework & SAPI Variants (V1.1)**:
+  - **Node.js 26 + Fastify 5** (`templates/node-fastify`)
+  - **Python 3.15 + FastAPI + Uvicorn** (`templates/python-fastapi`)
+  - **Go 1.27 + Fiber v2** (`templates/go-fiber`)
+  - **PHP 8.6 + FrankenPHP** (`templates/php-frankenphp`) — Single-binary Caddy + PHP ZTS worker mode
+  - **PHP 8.6 + PHP-FPM + Nginx** (`templates/php-fpm-nginx`) — Classic 2-container FastCGI sidecar pattern
 - **Standardized JSON API Contract**:
-  - `GET /` → `{"service":"servant","runtime":"<id>","status":"ok","timestamp":"<iso8601>"}`
-  - `GET /health` → `{"status":"healthy","runtime":"<id>"}`
-- **Coolify-Ready Compose Generator**: Pre-configured `docker-compose.yml` manifests with `expose`, `healthcheck`, `restart: unless-stopped`, and resource limits.
-- **Interactive Workbench & Benchmark Studio**: Inspect LOC, byte footprint, live local runtime response latency & RSS memory, and calibrated container metrics in the Next.js studio UI.
+  - `GET /` → `{"service":"servant","runtime":"<variant>","status":"ok","timestamp":"<iso8601>"}`
+  - `GET /health` → `{"status":"healthy","runtime":"<variant>"}`
+- **Stdlib vs. Production Comparison**: Interactive toggles across the Templates Workbench, Benchmark Lab, Coolify Compose Studio, and Monthly Cost Estimator.
 
 ## Quick Start
 
@@ -26,20 +31,20 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:3000` to browse templates, run live host benchmarks, configure Coolify `docker-compose.yml` stacks, and read the agile roadmap.
+Open `http://localhost:3000` to compare Stdlib vs. Production templates, run live host benchmarks, configure Coolify `docker-compose.yml` stacks, and estimate monthly VPS costs.
 
 ### 2. Run Container Benchmarks Locally (Docker)
 
 ```bash
 chmod +x ./scripts/benchmark.sh
-REQUESTS=200 ./scripts/benchmark.sh
+VARIANT=all REQUESTS=200 ./scripts/benchmark.sh
 ```
 
-### 3. Deploy a Template on Coolify
+### 3. Deploy on Coolify
 
 1. Create a new **Docker Compose** resource in Coolify pointing to this repository.
-2. Set the Compose path to `templates/go/docker-compose.yml` (or `node`, `python`, `php`, or `/docker-compose.coolify.yml`).
-3. Map your domain in Coolify to port `3000` (Coolify's Traefik/Caddy proxy routes automatically via `expose: ["3000"]`).
+2. Set the Compose path to `docker-compose.coolify.yml` (Stdlib), `docker-compose.production.coolify.yml` (Production), or any individual `templates/<variant>/docker-compose.yml`.
+3. Map your domain in Coolify to port `3000` (for `php-fpm-nginx`, bind the domain to `servant-php-fpm-nginx`).
 
 ## Documentation Index
 

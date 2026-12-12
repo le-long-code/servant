@@ -1,5 +1,17 @@
 export type RuntimeId = 'node' | 'python' | 'go' | 'php';
 
+export type TemplateTier = 'stdlib' | 'production';
+
+export type PhpProductionVariant = 'php-frankenphp' | 'php-fpm-nginx';
+
+export type VariantId =
+  | RuntimeId
+  | 'node-fastify'
+  | 'python-fastapi'
+  | 'go-fiber'
+  | 'php-frankenphp'
+  | 'php-fpm-nginx';
+
 export type HostingUseCase =
   | 'edge-micro'
   | 'balanced-api'
@@ -9,7 +21,13 @@ export type HostingUseCase =
 export type BenchmarkMetricKey = 'latency' | 'memory' | 'code' | 'image';
 
 export interface TemplateFile {
-  id: 'server' | 'manifest' | 'dockerfile' | 'compose';
+  id:
+    | 'server'
+    | 'manifest'
+    | 'proxy'
+    | 'dockerfile'
+    | 'dockerfile-sidecar'
+    | 'compose';
   filename: string;
   label: string;
   content: string;
@@ -23,6 +41,11 @@ export interface CodeMetrics {
 
 export interface RuntimeTemplate {
   id: RuntimeId;
+  variantId: VariantId;
+  tier: TemplateTier;
+  frameworkName: string;
+  containerCount: number;
+  architecturePattern: string;
   name: string;
   version: string;
   ltsNote: string;
@@ -48,6 +71,10 @@ export interface RuntimeTemplate {
 
 export interface BenchmarkSample {
   runtimeId: RuntimeId;
+  variantId: VariantId;
+  tier: TemplateTier;
+  frameworkName: string;
+  containerCount: number;
   runtimeName: string;
   version: string;
   mode: 'live' | 'reference';
@@ -73,6 +100,8 @@ export interface CoolifyConfigOptions {
   enableResourceLimits: boolean;
   domain: string;
   restartPolicy: 'unless-stopped' | 'always' | 'on-failure';
+  tier?: TemplateTier;
+  phpProductionVariant?: PhpProductionVariant;
 }
 
 export interface RecommendationItem {
@@ -108,6 +137,16 @@ export interface StackCostEstimate {
   cloudRunActiveSampleUsd: number;
 }
 
+export interface StackCostComparison {
+  stdlib: StackCostEstimate;
+  production: StackCostEstimate;
+  memoryDeltaMb: number;
+  cpuDeltaCores: number;
+  entryVpsDeltaUsd: number;
+  hetzner4GbDeltaUsd: number;
+  densityDelta: number;
+}
+
 export interface AgileSprintStep {
   sprint: string;
   title: string;
@@ -116,4 +155,3 @@ export interface AgileSprintStep {
   deliverables: string[];
   aiStudioPrompt: string;
 }
-

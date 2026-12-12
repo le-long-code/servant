@@ -3,7 +3,11 @@
 import React, { useMemo, useState } from 'react';
 import { Activity, Check, Copy, Play, Server } from 'lucide-react';
 import { rankBenchmarks } from '@/lib/servant-catalog';
-import type { BenchmarkMetricKey, BenchmarkSample } from '@/lib/servant-types';
+import type {
+  BenchmarkMetricKey,
+  BenchmarkSample,
+  TemplateTier,
+} from '@/lib/servant-types';
 
 interface BenchmarkViewProps {
   samples: BenchmarkSample[];
@@ -13,11 +17,19 @@ interface BenchmarkViewProps {
   onRunBenchmark: () => void;
 }
 
+type BenchmarkFilter = 'all' | TemplateTier;
+
 const SORT_OPTIONS: { key: BenchmarkMetricKey; label: string }[] = [
   { key: 'memory', label: 'Memory (RSS)' },
   { key: 'latency', label: 'Latency (p50)' },
   { key: 'code', label: 'Code Size (Bytes)' },
   { key: 'image', label: 'Image Size (MB)' },
+];
+
+const TIER_FILTERS: { key: BenchmarkFilter; label: string }[] = [
+  { key: 'all', label: 'Compare All (9)' },
+  { key: 'stdlib', label: 'Stdlib (4)' },
+  { key: 'production', label: 'Production (5)' },
 ];
 
 export default function BenchmarkView({
@@ -28,21 +40,28 @@ export default function BenchmarkView({
   onRunBenchmark,
 }: BenchmarkViewProps) {
   const [sortMetric, setSortMetric] = useState<BenchmarkMetricKey>('memory');
+  const [tierFilter, setTierFilter] = useState<BenchmarkFilter>('all');
   const [copiedScript, setCopiedScript] = useState(false);
 
+  const filteredSamples = useMemo(() => {
+    if (tierFilter === 'all') return samples;
+    return samples.filter((s) => s.tier === tierFilter);
+  }, [samples, tierFilter]);
+
   const ranked = useMemo(
-    () => rankBenchmarks(samples, sortMetric),
-    [samples, sortMetric]
+    () => rankBenchmarks(filteredSamples, sortMetric),
+    [filteredSamples, sortMetric]
   );
 
   const maxValues = useMemo(() => {
+    const source = filteredSamples.length > 0 ? filteredSamples : samples;
     return {
-      memory: Math.max(...samples.map((s) => s.memoryRssMb), 1),
-      latency: Math.max(...samples.map((s) => s.p50Ms), 0.1),
-      code: Math.max(...samples.map((s) => s.codeBytes), 1),
-      image: Math.max(...samples.map((s) => s.imageSizeMb), 1),
+      memory: Math.max(...source.map((s) => s.memoryRssMb), 1),
+      latency: Math.max(...source.map((s) => s.p50Ms), 0.1),
+      code: Math.max(...source.map((s) => s.codeBytes), 1),
+      image: Math.max(...source.map((s) => s.imageSizeMb), 1),
     };
-  }, [samples]);
+  }, [filteredSamples, samples]);
 
   const liveSamples = useMemo(
     () => samples.filter((s) => s.mode === 'live'),
@@ -51,7 +70,9 @@ export default function BenchmarkView({
 
   const handleCopyScript = async () => {
     try {
-      await navigator.clipboard.writeText('REQUESTS=200 ./scripts/benchmark.sh');
+      await navigator.clipboard.writeText(
+        'VARIANT=all REQUESTS=200 ./scripts/benchmark.sh'
+      );
       setCopiedScript(true);
       setTimeout(() => setCopiedScript(false), 1800);
     } catch {
@@ -64,10 +85,10 @@ export default function BenchmarkView({
       <section className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
         <div className="space-y-1.5 max-w-2xl">
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 [text-wrap:balance]">
-            Container & Runtime Benchmark Lab
+            Container &amp; Runtime Benchmark Lab
           </h1>
           <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
-            Compare minimum code needed, JSON response latency, OS resident memory (RSS), and container image footprint across all four runtimes.
+            Compare V1 minimal stdlib servers against production frameworks (Fastify, FastAPI + Uvicorn, Fiber, FrankenPHP, and PHP-FPM + Nginx) across code size, latency, RSS memory, and image weight.
           </p>
         </div>
 
@@ -100,29 +121,53 @@ export default function BenchmarkView({
             <p className="text-xs text-slate-500 mt-0.5">
               {lastRunAt
                 ? `Last host probe completed at ${new Date(lastRunAt).toLocaleTimeString()}`
-                : 'Showing calibrated Docker baselines · Click Run Live Host Probe to execute Node.js & Python3 on this host'}
+                : 'Showing calibrated Docker baselines across all 9 variants · Click Run Live Host Probe to test Node.js & Python3'}
             </p>
           </div>
 
-          <div
-            role="group"
-            aria-label="Sort benchmark matrix"
-            className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg"
-          >
-            {SORT_OPTIONS.map((opt) => (
-              <button
-                key={opt.key}
-                type="button"
-                onClick={() => setSortMetric(opt.key)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                  sortMetric === opt.key
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              role="group"
+              aria-label="Filter Stdlib vs Production benchmarks"
+              className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg"
+            >
+              {TIER_FILTERS.map((tf) => (
+                <button
+                  key={tf.key}
+                  type="button"
+                  onClick={() => setTierFilter(tf.key)}
+                  aria-pressed={tierFilter === tf.key}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    tierFilter === tf.key
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tf.label}
+                </button>
+              ))}
+            </div>
+
+            <div
+              role="group"
+              aria-label="Sort benchmark matrix"
+              className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg"
+            >
+              {SORT_OPTIONS.map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setSortMetric(opt.key)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    sortMetric === opt.key
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -130,22 +175,22 @@ export default function BenchmarkView({
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-600">
-                <th className="py-3 px-5">Runtime</th>
-                <th className="py-3 px-4">Measurement Source</th>
+                <th className="py-3 px-5">Runtime &amp; Variant</th>
+                <th className="py-3 px-4">Source</th>
                 <th className="py-3 px-4 text-right">Code (LOC / B)</th>
                 <th className="py-3 px-4 text-right">Cold Start</th>
                 <th className="py-3 px-4 text-right">p50 Latency</th>
-                <th className="py-3 px-4 text-right">p95 Latency</th>
+                <th className="py-3 px-4 text-right">Req / sec</th>
                 <th className="py-3 px-4 text-right">RSS Memory</th>
                 <th className="py-3 px-5 text-right">Docker Image</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-sm">
               {isRunning
-                ? samples.map((s) => (
-                    <tr key={s.runtimeId} className="h-11 animate-pulse">
+                ? filteredSamples.map((s) => (
+                    <tr key={s.variantId} className="h-11 animate-pulse">
                       <td className="py-2.5 px-5">
-                        <div className="h-4 w-28 rounded bg-slate-200" />
+                        <div className="h-4 w-36 rounded bg-slate-200" />
                       </td>
                       <td className="py-2.5 px-4">
                         <div className="h-4 w-24 rounded bg-slate-200" />
@@ -160,7 +205,7 @@ export default function BenchmarkView({
                         <div className="h-4 w-12 ml-auto rounded bg-slate-200" />
                       </td>
                       <td className="py-2.5 px-4">
-                        <div className="h-4 w-12 ml-auto rounded bg-slate-200" />
+                        <div className="h-4 w-14 ml-auto rounded bg-slate-200" />
                       </td>
                       <td className="py-2.5 px-4">
                         <div className="h-4 w-14 ml-auto rounded bg-slate-200" />
@@ -172,14 +217,21 @@ export default function BenchmarkView({
                   ))
                 : ranked.map((row) => (
                     <tr
-                      key={row.runtimeId}
-                      className="h-11 hover:bg-slate-50/80 transition-colors"
+                      key={row.variantId}
+                      className="h-12 hover:bg-slate-50/80 transition-colors"
                     >
-                      <td className="py-2.5 px-5 font-medium text-slate-900 whitespace-nowrap">
-                        {row.runtimeName}{' '}
-                        <span className="text-xs font-normal text-slate-500">
-                          {row.version}
-                        </span>
+                      <td className="py-2.5 px-5 whitespace-nowrap">
+                        <div className="font-medium text-slate-900">
+                          {row.runtimeName}{' '}
+                          <span className="text-xs font-normal text-slate-500">
+                            · {row.frameworkName}
+                          </span>
+                        </div>
+                        <div className="text-xs text-slate-500">
+                          {row.tier === 'stdlib' ? 'Stdlib' : 'Production'} ·{' '}
+                          {row.containerCount} container
+                          {row.containerCount > 1 ? 's' : ''}
+                        </div>
                       </td>
                       <td className="py-2.5 px-4 whitespace-nowrap text-xs">
                         {row.mode === 'live' ? (
@@ -204,7 +256,7 @@ export default function BenchmarkView({
                         {row.p50Ms} ms
                       </td>
                       <td className="py-2.5 px-4 text-right font-mono text-xs text-slate-700 tabular-nums whitespace-nowrap">
-                        {row.p95Ms} ms
+                        {row.requestsPerSec.toLocaleString()}
                       </td>
                       <td className="py-2.5 px-4 text-right font-mono text-xs font-semibold text-slate-900 tabular-nums whitespace-nowrap">
                         {row.memoryRssMb} MB
@@ -225,17 +277,21 @@ export default function BenchmarkView({
             Memory Footprint (MB RSS)
           </h3>
           <div className="space-y-3">
-            {rankBenchmarks(samples, 'memory').map((s) => (
-              <div key={s.runtimeId} className="space-y-1">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-slate-700">{s.runtimeName}</span>
-                  <span className="font-mono text-slate-900 tabular-nums">
+            {rankBenchmarks(filteredSamples, 'memory').map((s) => (
+              <div key={s.variantId} className="space-y-1">
+                <div className="flex items-center justify-between text-xs gap-2">
+                  <span className="font-medium text-slate-700 truncate">
+                    {s.runtimeName} · {s.frameworkName}
+                  </span>
+                  <span className="font-mono text-slate-900 tabular-nums shrink-0">
                     {s.memoryRssMb} MB
                   </span>
                 </div>
                 <div className="h-2 rounded-sm bg-slate-100 overflow-hidden">
                   <div
-                    className="h-full bg-blue-600 transition-all duration-300"
+                    className={`h-full transition-all duration-300 ${
+                      s.tier === 'production' ? 'bg-blue-700' : 'bg-blue-500'
+                    }`}
                     style={{
                       width: `${Math.max(6, (s.memoryRssMb / maxValues.memory) * 100)}%`,
                     }}
@@ -251,11 +307,13 @@ export default function BenchmarkView({
             JSON Latency p50 (ms)
           </h3>
           <div className="space-y-3">
-            {rankBenchmarks(samples, 'latency').map((s) => (
-              <div key={s.runtimeId} className="space-y-1">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-slate-700">{s.runtimeName}</span>
-                  <span className="font-mono text-slate-900 tabular-nums">
+            {rankBenchmarks(filteredSamples, 'latency').map((s) => (
+              <div key={s.variantId} className="space-y-1">
+                <div className="flex items-center justify-between text-xs gap-2">
+                  <span className="font-medium text-slate-700 truncate">
+                    {s.runtimeName} · {s.frameworkName}
+                  </span>
+                  <span className="font-mono text-slate-900 tabular-nums shrink-0">
                     {s.p50Ms} ms
                   </span>
                 </div>
@@ -277,11 +335,13 @@ export default function BenchmarkView({
             Minimum Code Needed (Bytes)
           </h3>
           <div className="space-y-3">
-            {rankBenchmarks(samples, 'code').map((s) => (
-              <div key={s.runtimeId} className="space-y-1">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-slate-700">{s.runtimeName}</span>
-                  <span className="font-mono text-slate-900 tabular-nums">
+            {rankBenchmarks(filteredSamples, 'code').map((s) => (
+              <div key={s.variantId} className="space-y-1">
+                <div className="flex items-center justify-between text-xs gap-2">
+                  <span className="font-medium text-slate-700 truncate">
+                    {s.runtimeName} · {s.frameworkName}
+                  </span>
+                  <span className="font-mono text-slate-900 tabular-nums shrink-0">
                     {s.codeBytes} B ({s.codeLines} LOC)
                   </span>
                 </div>
@@ -319,10 +379,10 @@ export default function BenchmarkView({
             </button>
           </div>
           <p className="text-xs text-slate-600 leading-relaxed">
-            Run all four Dockerfiles locally or on your Coolify VPS to record real container image sizes, live Go & PHP HTTP latency, and docker stats memory usage.
+            Build and measure all stdlib and production Dockerfiles (including Fastify, FastAPI, Fiber, FrankenPHP, and multi-container PHP-FPM + Nginx) locally or on your Coolify VPS.
           </p>
           <pre className="rounded-lg bg-slate-900 text-slate-100 font-mono text-xs p-3 overflow-x-auto">
-            <code>REQUESTS=200 ./scripts/benchmark.sh</code>
+            <code>VARIANT=all REQUESTS=200 ./scripts/benchmark.sh</code>
           </pre>
         </div>
 
@@ -337,9 +397,11 @@ export default function BenchmarkView({
           ) : (
             <div className="space-y-2.5">
               {liveSamples.map((ls) => (
-                <div key={ls.runtimeId} className="space-y-1">
+                <div key={ls.variantId} className="space-y-1">
                   <div className="text-xs font-medium text-slate-700">
-                    {ls.runtimeName} · {ls.requestsPerSec.toLocaleString()} req/s · RSS {ls.memoryRssMb} MB
+                    {ls.runtimeName} ({ls.frameworkName}) ·{' '}
+                    {ls.requestsPerSec.toLocaleString()} req/s · RSS{' '}
+                    {ls.memoryRssMb} MB
                   </div>
                   <pre className="rounded-lg bg-slate-900 text-slate-100 font-mono text-xs p-2.5 overflow-x-auto">
                     <code>{ls.samplePayload}</code>

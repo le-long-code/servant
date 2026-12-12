@@ -1,0 +1,13 @@
+{
+	admin off
+	frankenphp {
+		num_threads 2
+	}
+}
+
+:{$PORT:3000} {
+	root * /app
+	php_server {
+		worker /app/index.php 2
+	}
+}

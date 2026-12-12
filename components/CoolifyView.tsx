@@ -3,7 +3,7 @@
 import React, { useMemo, useState } from 'react';
 import { Check, Copy, Download } from 'lucide-react';
 import {
-  calculateStackMonthlyCost,
+  compareStdlibVsProductionCost,
   generateCoolifyCompose,
   HOSTING_USE_CASES,
   RUNTIME_TEMPLATES,
@@ -11,7 +11,9 @@ import {
 import type {
   CoolifyConfigOptions,
   HostingUseCase,
+  PhpProductionVariant,
   RuntimeId,
+  TemplateTier,
 } from '@/lib/servant-types';
 
 interface CoolifyViewProps {
@@ -25,15 +27,29 @@ export default function CoolifyView({
 }: CoolifyViewProps) {
   const [copied, setCopied] = useState(false);
 
+  const activeTier: TemplateTier = options.tier ?? 'stdlib';
+  const activePhpVariant: PhpProductionVariant =
+    options.phpProductionVariant ?? 'php-frankenphp';
+
   const composeYaml = useMemo(
     () => generateCoolifyCompose(options),
     [options]
   );
 
-  const costEstimate = useMemo(
-    () => calculateStackMonthlyCost(options.selectedRuntimes, options.useCase),
-    [options.selectedRuntimes, options.useCase]
+  const costComparison = useMemo(
+    () =>
+      compareStdlibVsProductionCost(
+        options.selectedRuntimes,
+        options.useCase,
+        activePhpVariant
+      ),
+    [options.selectedRuntimes, options.useCase, activePhpVariant]
   );
+
+  const activeCost =
+    activeTier === 'stdlib'
+      ? costComparison.stdlib
+      : costComparison.production;
 
   const toggleRuntime = (id: RuntimeId) => {
     const exists = options.selectedRuntimes.includes(id);
@@ -59,7 +75,10 @@ export default function CoolifyView({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = 'docker-compose.coolify.yml';
+    link.download =
+      activeTier === 'production'
+        ? 'docker-compose.production.coolify.yml'
+        : 'docker-compose.coolify.yml';
     link.click();
     URL.revokeObjectURL(url);
   };
@@ -71,13 +90,110 @@ export default function CoolifyView({
           Coolify Docker Compose Studio
         </h1>
         <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
-          Generate Coolify-ready Docker Compose manifests with reverse-proxy expose rules, resource caps, and automated /health checks tailored to your hosting tier.
+          Generate Coolify-ready Docker Compose manifests and compare monthly hosting costs across Stdlib (V1) and Production frameworks—including single-container FrankenPHP and 2-container PHP-FPM + Nginx.
         </p>
       </section>
 
       <section className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         <div className="xl:col-span-5 rounded-xl border border-slate-200 bg-white p-5 space-y-6">
           <div className="space-y-2.5">
+            <div className="text-sm font-semibold text-slate-900">
+              Template Stack Tier
+            </div>
+            <div
+              role="group"
+              aria-label="Coolify stack tier toggle"
+              className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-lg"
+            >
+              <button
+                type="button"
+                onClick={() => onChangeOptions({ ...options, tier: 'stdlib' })}
+                aria-pressed={activeTier === 'stdlib'}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap truncate ${
+                  activeTier === 'stdlib'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Stdlib (V1)
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onChangeOptions({ ...options, tier: 'production' })
+                }
+                aria-pressed={activeTier === 'production'}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap truncate ${
+                  activeTier === 'production'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Production
+              </button>
+            </div>
+            <p className="text-xs text-slate-500">
+              {activeTier === 'stdlib'
+                ? 'Zero-dependency standard library builds with minimal RAM caps.'
+                : 'Fastify, FastAPI + Uvicorn, Fiber v2, and FrankenPHP or PHP-FPM + Nginx.'}
+            </p>
+          </div>
+
+          {activeTier === 'production' &&
+            options.selectedRuntimes.includes('php') && (
+              <div className="border-t border-slate-100 pt-5 space-y-2.5">
+                <div className="text-sm font-semibold text-slate-900">
+                  PHP 8.6 Production Architecture
+                </div>
+                <div
+                  role="group"
+                  aria-label="Coolify PHP production pattern"
+                  className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-lg"
+                >
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeOptions({
+                        ...options,
+                        phpProductionVariant: 'php-frankenphp',
+                      })
+                    }
+                    aria-pressed={activePhpVariant === 'php-frankenphp'}
+                    className={`px-2 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap truncate ${
+                      activePhpVariant === 'php-frankenphp'
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    FrankenPHP (1x)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeOptions({
+                        ...options,
+                        phpProductionVariant: 'php-fpm-nginx',
+                      })
+                    }
+                    aria-pressed={activePhpVariant === 'php-fpm-nginx'}
+                    className={`px-2 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap truncate ${
+                      activePhpVariant === 'php-fpm-nginx'
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    FPM + Nginx (2x)
+                  </button>
+                </div>
+                <p className="text-xs text-slate-500">
+                  {activePhpVariant === 'php-frankenphp'
+                    ? 'Single-binary Caddy + PHP ZTS worker mode.'
+                    : 'Emits paired servant-php-fpm + servant-php-fpm-nginx sidecar services.'}
+                </p>
+              </div>
+            )}
+
+          <div className="border-t border-slate-100 pt-5 space-y-2.5">
             <label
               htmlFor="hosting-use-case"
               className="block text-sm font-semibold text-slate-900"
@@ -219,7 +335,7 @@ export default function CoolifyView({
               />
             </label>
             <label className="flex items-center justify-between gap-3 text-sm text-slate-700 cursor-pointer">
-              <span>Enforce Memory & CPU Limits</span>
+              <span>Enforce Memory &amp; CPU Limits</span>
               <input
                 type="checkbox"
                 checked={options.enableResourceLimits}
@@ -238,8 +354,10 @@ export default function CoolifyView({
         <div className="xl:col-span-7 space-y-6">
           <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
             <div className="flex items-center justify-between gap-4 border-b border-slate-200 px-4 py-3 bg-slate-50/70">
-              <span className="font-mono text-xs font-semibold text-slate-700">
-                docker-compose.coolify.yml
+              <span className="font-mono text-xs font-semibold text-slate-700 truncate">
+                {activeTier === 'production'
+                  ? 'docker-compose.production.coolify.yml'
+                  : 'docker-compose.coolify.yml'}
               </span>
               <div className="flex items-center gap-2">
                 <button
@@ -271,39 +389,86 @@ export default function CoolifyView({
           </div>
 
           <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
-            <div className="flex items-baseline justify-between gap-2">
-              <h2 className="text-sm font-semibold text-slate-900">
-                Estimated Monthly Hosting Cost
-              </h2>
-              <span className="font-mono text-xs text-slate-500 tabular-nums">
-                {costEstimate.totalMemoryMb} MB RAM · {costEstimate.totalCpuCores} CPU
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Monthly Cost Estimator
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
+                  Active ({activeTier === 'stdlib' ? 'Stdlib' : 'Production'}):{' '}
+                  {activeCost.totalMemoryMb} MB RAM · {activeCost.totalCpuCores} CPU
+                </p>
+              </div>
+
+              <div
+                role="group"
+                aria-label="Monthly Cost Estimator Stdlib vs Production toggle"
+                className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg"
+              >
+                <button
+                  type="button"
+                  onClick={() => onChangeOptions({ ...options, tier: 'stdlib' })}
+                  aria-pressed={activeTier === 'stdlib'}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    activeTier === 'stdlib'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Stdlib
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeOptions({ ...options, tier: 'production' })
+                  }
+                  aria-pressed={activeTier === 'production'}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    activeTier === 'production'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Production
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 border-t border-slate-100 pt-4 text-xs">
               <div>
                 <div className="text-slate-500">Coolify 1 GB VPS ($5/mo)</div>
                 <div className="font-mono text-sm font-semibold text-slate-900 mt-0.5 tabular-nums">
-                  ${costEstimate.entryVpsMonthlyShareUsd.toFixed(2)} / mo share
+                  ${activeCost.entryVpsMonthlyShareUsd.toFixed(2)} / mo share
                 </div>
                 <div className="text-slate-500 mt-0.5 font-mono tabular-nums">
-                  Fits {costEstimate.maxCopiesOn1GbVps}x stacks/node
+                  Fits {activeCost.maxCopiesOn1GbVps}x stacks/node
                 </div>
               </div>
               <div>
                 <div className="text-slate-500">Hetzner 4 GB CX22 ($4.50/mo)</div>
                 <div className="font-mono text-sm font-semibold text-slate-900 mt-0.5 tabular-nums">
-                  ${costEstimate.hetzner4GbMonthlyShareUsd.toFixed(2)} / mo share
+                  ${activeCost.hetzner4GbMonthlyShareUsd.toFixed(2)} / mo share
                 </div>
                 <div className="text-slate-500 mt-0.5">Flat always-on node</div>
               </div>
               <div>
                 <div className="text-slate-500">Serverless (Cloud Run)</div>
                 <div className="font-mono text-sm font-semibold text-slate-900 mt-0.5 tabular-nums">
-                  $0 idle · ~${costEstimate.cloudRunActiveSampleUsd.toFixed(2)}/mo
+                  $0 idle · ~${activeCost.cloudRunActiveSampleUsd.toFixed(2)}/mo
                 </div>
                 <div className="text-slate-500 mt-0.5">Est. active pay-per-use</div>
               </div>
+            </div>
+
+            <div className="border-t border-slate-100 pt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-slate-700">
+                Stdlib vs. Production Delta
+              </span>
+              <span className="font-mono text-slate-600 tabular-nums">
+                +{costComparison.memoryDeltaMb} MB RAM · +$
+                {costComparison.entryVpsDeltaUsd.toFixed(2)}/mo (1 GB VPS) · +$
+                {costComparison.hetzner4GbDeltaUsd.toFixed(2)}/mo (Hetzner 4 GB)
+              </span>
             </div>
           </div>
 
@@ -316,10 +481,22 @@ export default function CoolifyView({
                 Create a new <strong>Docker Compose</strong> resource in Coolify and link your GitHub repository.
               </li>
               <li>
-                Set the Compose file path to <code className="font-mono text-slate-800">docker-compose.coolify.yml</code> or any runtime folder under <code className="font-mono text-slate-800">templates/&lt;lang&gt;/docker-compose.yml</code>.
+                Set the Compose path to{' '}
+                <code className="font-mono text-slate-800">
+                  {activeTier === 'production'
+                    ? 'docker-compose.production.coolify.yml'
+                    : 'docker-compose.coolify.yml'}
+                </code>{' '}
+                or any folder under{' '}
+                <code className="font-mono text-slate-800">
+                  templates/&lt;variant&gt;/docker-compose.yml
+                </code>
+                .
               </li>
               <li>
-                Assign your domain in Coolify to port <code className="font-mono text-slate-800">{options.port}</code> so Traefik routes HTTPS traffic without host port conflicts.
+                Assign your domain in Coolify to port{' '}
+                <code className="font-mono text-slate-800">{options.port}</code>{' '}
+                so Traefik routes HTTPS traffic without host port conflicts.
               </li>
             </ol>
           </div>

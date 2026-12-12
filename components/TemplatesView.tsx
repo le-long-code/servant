@@ -1,38 +1,78 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { Check, Copy, Download, RotateCcw } from 'lucide-react';
+import { ArrowLeftRight, Check, Copy, Download, RotateCcw } from 'lucide-react';
 import {
   calculateCodeMetrics,
-  getRuntimeTemplate,
-  RUNTIME_TEMPLATES,
+  getTemplatesByTier,
+  getVariantTemplate,
+  resolveVariantId,
 } from '@/lib/servant-catalog';
-import type { RuntimeId, TemplateFile } from '@/lib/servant-types';
+import type {
+  PhpProductionVariant,
+  RuntimeId,
+  TemplateFile,
+  TemplateTier,
+  VariantId,
+} from '@/lib/servant-types';
 
 interface TemplatesViewProps {
   selectedRuntime: RuntimeId;
   onSelectRuntime: (id: RuntimeId) => void;
-  customCodeMap: Partial<Record<RuntimeId, string>>;
-  onUpdateCustomCode: (runtimeId: RuntimeId, code: string) => void;
-  onResetCustomCode: (runtimeId: RuntimeId) => void;
-  onGoToCoolify: (runtimeId: RuntimeId) => void;
+  templateTier: TemplateTier;
+  onSelectTier: (tier: TemplateTier) => void;
+  phpProdVariant: PhpProductionVariant;
+  onSelectPhpProdVariant: (variant: PhpProductionVariant) => void;
+  customCodeMap: Partial<Record<VariantId, string>>;
+  onUpdateCustomCode: (variantId: VariantId, code: string) => void;
+  onResetCustomCode: (variantId: VariantId) => void;
+  onGoToCoolify: (
+    runtimeId: RuntimeId,
+    tier: TemplateTier,
+    phpProdVariant: PhpProductionVariant
+  ) => void;
 }
 
 export default function TemplatesView({
   selectedRuntime,
   onSelectRuntime,
+  templateTier,
+  onSelectTier,
+  phpProdVariant,
+  onSelectPhpProdVariant,
   customCodeMap,
   onUpdateCustomCode,
   onResetCustomCode,
   onGoToCoolify,
 }: TemplatesViewProps) {
   const [selectedFileId, setSelectedFileId] = useState<TemplateFile['id']>('server');
+  const [showComparison, setShowComparison] = useState(true);
   const [copied, setCopied] = useState(false);
 
+  const visibleTemplates = useMemo(
+    () => getTemplatesByTier(templateTier, phpProdVariant),
+    [templateTier, phpProdVariant]
+  );
+
+  const activeVariantId = useMemo(
+    () => resolveVariantId(selectedRuntime, templateTier, phpProdVariant),
+    [selectedRuntime, templateTier, phpProdVariant]
+  );
+
   const template = useMemo(
-    () => getRuntimeTemplate(selectedRuntime),
+    () => getVariantTemplate(activeVariantId),
+    [activeVariantId]
+  );
+
+  const stdlibBaseline = useMemo(
+    () => getVariantTemplate(selectedRuntime),
     [selectedRuntime]
   );
+
+  const prodCounterpart = useMemo(() => {
+    const prodId = resolveVariantId(selectedRuntime, 'production', phpProdVariant);
+    return getVariantTemplate(prodId);
+  }, [selectedRuntime, phpProdVariant]);
 
   const activeFile = useMemo(() => {
     const found = template.files.find((f) => f.id === selectedFileId);
@@ -40,14 +80,14 @@ export default function TemplatesView({
   }, [template, selectedFileId]);
 
   const activeContent =
-    activeFile.id === 'server' && customCodeMap[selectedRuntime] !== undefined
-      ? customCodeMap[selectedRuntime]!
+    activeFile.id === 'server' && customCodeMap[activeVariantId] !== undefined
+      ? customCodeMap[activeVariantId]!
       : activeFile.content;
 
   const isEdited =
     activeFile.id === 'server' &&
-    customCodeMap[selectedRuntime] !== undefined &&
-    customCodeMap[selectedRuntime] !== activeFile.content;
+    customCodeMap[activeVariantId] !== undefined &&
+    customCodeMap[activeVariantId] !== activeFile.content;
 
   const metrics = useMemo(
     () => calculateCodeMetrics(activeContent),
@@ -56,15 +96,30 @@ export default function TemplatesView({
 
   const serverMetrics = useMemo(() => {
     const srv = template.files.find((f) => f.id === 'server')!;
-    const src = customCodeMap[selectedRuntime] ?? srv.content;
+    const src = customCodeMap[activeVariantId] ?? srv.content;
     return calculateCodeMetrics(src);
-  }, [template, customCodeMap, selectedRuntime]);
+  }, [template, customCodeMap, activeVariantId]);
+
+  const stdlibServerMetrics = useMemo(() => {
+    const srv = stdlibBaseline.files.find((f) => f.id === 'server')!;
+    const src = customCodeMap[stdlibBaseline.variantId] ?? srv.content;
+    return calculateCodeMetrics(src);
+  }, [stdlibBaseline, customCodeMap]);
+
+  const prodServerMetrics = useMemo(() => {
+    const srv = prodCounterpart.files.find((f) => f.id === 'server')!;
+    const src = customCodeMap[prodCounterpart.variantId] ?? srv.content;
+    return calculateCodeMetrics(src);
+  }, [prodCounterpart, customCodeMap]);
 
   const sampleJsonResponse = useMemo(() => {
     return JSON.stringify(
       {
         service: 'servant',
-        runtime: `${template.id}-${template.version.toLowerCase().replace(/\s+/g, '-')}`,
+        runtime:
+          template.tier === 'stdlib'
+            ? `${template.id}-${template.version.toLowerCase().replace(/\s+/g, '-')}`
+            : template.variantId,
         status: 'ok',
         timestamp: '2026-12-12T14:00:00.000Z',
       },
@@ -95,35 +150,150 @@ export default function TemplatesView({
 
   return (
     <div className="space-y-8">
-      <section className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+      <section className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div className="space-y-1.5 max-w-2xl">
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 [text-wrap:balance]">
-            Minimal LTS Server Templates
+            {templateTier === 'stdlib'
+              ? 'Minimal Stdlib Server Templates'
+              : 'Production Server Templates'}
           </h1>
           <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
-            Compare zero-dependency JSON API servers across Node.js, Python, Go, and PHP. Every template exposes port 3000 with healthchecks ready for Coolify.
+            {templateTier === 'stdlib'
+              ? 'Zero-dependency JSON API servers across Node.js 26, Python 3.15, Go 1.27, and PHP 8.6. Toggle to Production to inspect Fastify, FastAPI, Fiber, FrankenPHP, and PHP-FPM + Nginx.'
+              : 'Production-hardened variants alongside every stdlib baseline: Fastify 5, FastAPI + Uvicorn, Fiber v2, FrankenPHP worker mode, and multi-container PHP-FPM + Nginx.'}
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onGoToCoolify(selectedRuntime)}
-          className="self-start md:self-auto rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600"
-        >
-          Configure {template.name} in Coolify
-        </button>
+        <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <div
+            role="group"
+            aria-label="Template tier comparison toggle"
+            className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                onSelectTier('stdlib');
+                setSelectedFileId('server');
+              }}
+              aria-pressed={templateTier === 'stdlib'}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 ${
+                templateTier === 'stdlib'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Stdlib (V1)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onSelectTier('production');
+                setSelectedFileId('server');
+              }}
+              aria-pressed={templateTier === 'production'}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 ${
+                templateTier === 'production'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Production
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowComparison((prev) => !prev)}
+            aria-pressed={showComparison}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 ${
+              showComparison
+                ? 'border-blue-600 bg-blue-50 text-blue-700'
+                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Compare Stdlib vs. Prod</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              onGoToCoolify(selectedRuntime, templateTier, phpProdVariant)
+            }
+            className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600"
+          >
+            Configure in Coolify
+          </button>
+        </div>
       </section>
 
-      <section aria-label="Runtime selector" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        {RUNTIME_TEMPLATES.map((item) => {
+      {templateTier === 'production' && (
+        <section
+          aria-label="PHP production architecture pattern"
+          className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white px-4 py-3"
+        >
+          <div className="text-xs text-slate-600">
+            <span className="font-semibold text-slate-900">
+              PHP 8.6 Production SAPI Pattern:
+            </span>{' '}
+            Switch between single-binary FrankenPHP (Caddy + Worker) and classic multi-container PHP-FPM + Nginx.
+          </div>
+
+          <div
+            role="group"
+            aria-label="PHP 8.6 production variant"
+            className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                onSelectPhpProdVariant('php-frankenphp');
+                onSelectRuntime('php');
+                setSelectedFileId('server');
+              }}
+              aria-pressed={phpProdVariant === 'php-frankenphp'}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                phpProdVariant === 'php-frankenphp'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              FrankenPHP (Caddy + Worker)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onSelectPhpProdVariant('php-fpm-nginx');
+                onSelectRuntime('php');
+                setSelectedFileId('server');
+              }}
+              aria-pressed={phpProdVariant === 'php-fpm-nginx'}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                phpProdVariant === 'php-fpm-nginx'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              PHP-FPM + Nginx (2 Containers)
+            </button>
+          </div>
+        </section>
+      )}
+
+      <section
+        aria-label="Runtime selector"
+        className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4"
+      >
+        {visibleTemplates.map((item) => {
           const srv = item.files.find((f) => f.id === 'server')!;
-          const itemSource = customCodeMap[item.id] ?? srv.content;
+          const itemSource = customCodeMap[item.variantId] ?? srv.content;
           const itemMetrics = calculateCodeMetrics(itemSource);
           const isSelected = item.id === selectedRuntime;
 
           return (
             <button
-              key={item.id}
+              key={item.variantId}
               type="button"
               onClick={() => {
                 onSelectRuntime(item.id);
@@ -140,12 +310,13 @@ export default function TemplatesView({
                 <span className="text-base font-semibold text-slate-900">
                   {item.name}
                 </span>
-                <span className="font-mono text-xs font-medium text-slate-500 tabular-nums">
-                  {item.version}
+                <span className="font-mono text-xs font-medium text-slate-500 tabular-nums truncate">
+                  {item.frameworkName}
                 </span>
               </div>
               <div className="mt-1 text-xs text-slate-500 truncate">
-                {item.baseImage}
+                {item.baseImage} · {item.containerCount} container
+                {item.containerCount > 1 ? 's' : ''}
               </div>
               <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600 font-mono tabular-nums">
                 <span>{itemMetrics.nonEmptyLines} LOC</span>
@@ -157,10 +328,135 @@ export default function TemplatesView({
         })}
       </section>
 
+      {showComparison && (
+        <section
+          aria-label="Stdlib versus Production comparison"
+          className="rounded-xl border border-slate-200 bg-white overflow-hidden"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3 bg-slate-50/70">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">
+                Stdlib vs. Production Delta · {stdlibBaseline.name}
+              </h2>
+              <p className="text-xs text-slate-500">
+                Side-by-side overhead from {stdlibBaseline.frameworkName} to{' '}
+                {prodCounterpart.frameworkName}
+              </p>
+            </div>
+            {selectedRuntime === 'php' && (
+              <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => onSelectPhpProdVariant('php-frankenphp')}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    phpProdVariant === 'php-frankenphp'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  vs. FrankenPHP
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectPhpProdVariant('php-fpm-nginx')}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    phpProdVariant === 'php-fpm-nginx'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  vs. FPM + Nginx
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 text-slate-500 font-semibold">
+                  <th className="py-2.5 px-5">Variant</th>
+                  <th className="py-2.5 px-4">Pattern</th>
+                  <th className="py-2.5 px-4 text-right">Entry Code</th>
+                  <th className="py-2.5 px-4 text-right">p50 Latency</th>
+                  <th className="py-2.5 px-4 text-right">Throughput</th>
+                  <th className="py-2.5 px-4 text-right">RSS Memory</th>
+                  <th className="py-2.5 px-4 text-right">Image Size</th>
+                  <th className="py-2.5 px-5 text-right">Coolify Cap</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                <tr
+                  className={
+                    templateTier === 'stdlib' ? 'bg-blue-50/40 font-medium' : ''
+                  }
+                >
+                  <td className="py-2.5 px-5 text-slate-900 whitespace-nowrap">
+                    {stdlibBaseline.frameworkName}
+                  </td>
+                  <td className="py-2.5 px-4 text-slate-600 whitespace-nowrap">
+                    {stdlibBaseline.containerCount} container · Stdlib
+                  </td>
+                  <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                    {stdlibServerMetrics.nonEmptyLines} LOC · {stdlibServerMetrics.bytes} B
+                  </td>
+                  <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                    {stdlibBaseline.referenceBenchmark.p50Ms} ms
+                  </td>
+                  <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                    {stdlibBaseline.referenceBenchmark.requestsPerSec.toLocaleString()} req/s
+                  </td>
+                  <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                    {stdlibBaseline.referenceBenchmark.memoryRssMb} MB
+                  </td>
+                  <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                    {stdlibBaseline.referenceBenchmark.imageSizeMb} MB
+                  </td>
+                  <td className="py-2.5 px-5 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                    {stdlibBaseline.defaultMemoryLimit} / {stdlibBaseline.defaultCpuLimit} CPU
+                  </td>
+                </tr>
+                <tr
+                  className={
+                    templateTier === 'production' ? 'bg-blue-50/40 font-medium' : ''
+                  }
+                >
+                  <td className="py-2.5 px-5 text-slate-900 whitespace-nowrap">
+                    {prodCounterpart.frameworkName}
+                  </td>
+                  <td className="py-2.5 px-4 text-slate-600 whitespace-nowrap">
+                    {prodCounterpart.containerCount} container
+                    {prodCounterpart.containerCount > 1 ? 's' : ''} · Production
+                  </td>
+                  <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                    {prodServerMetrics.nonEmptyLines} LOC · {prodServerMetrics.bytes} B
+                  </td>
+                  <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                    {prodCounterpart.referenceBenchmark.p50Ms} ms
+                  </td>
+                  <td className="py-2.5 px-4 text-right font-mono tabular-nums text-emerald-700 whitespace-nowrap">
+                    {prodCounterpart.referenceBenchmark.requestsPerSec.toLocaleString()} req/s
+                  </td>
+                  <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                    {prodCounterpart.referenceBenchmark.memoryRssMb} MB
+                  </td>
+                  <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                    {prodCounterpart.referenceBenchmark.imageSizeMb} MB
+                  </td>
+                  <td className="py-2.5 px-5 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                    {prodCounterpart.defaultMemoryLimit} / {prodCounterpart.defaultCpuLimit} CPU
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
       <section className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         <div className="xl:col-span-8 rounded-xl border border-slate-200 bg-white overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 bg-slate-50/70">
-            <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg overflow-x-auto">
+          <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 bg-slate-50/70">
+            <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg overflow-x-auto min-w-0">
               {template.files.map((file) => {
                 const active = activeFile.id === file.id;
                 return (
@@ -168,7 +464,7 @@ export default function TemplatesView({
                     key={file.id}
                     type="button"
                     onClick={() => setSelectedFileId(file.id)}
-                    className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 ${
+                    className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-blue-600 ${
                       active
                         ? 'bg-white text-slate-900 shadow-sm'
                         : 'text-slate-600 hover:text-slate-900'
@@ -180,11 +476,11 @@ export default function TemplatesView({
               })}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0">
               {isEdited && (
                 <button
                   type="button"
-                  onClick={() => onResetCustomCode(selectedRuntime)}
+                  onClick={() => onResetCustomCode(activeVariantId)}
                   className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
                 >
                   <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
@@ -215,21 +511,26 @@ export default function TemplatesView({
           </div>
 
           <div className="flex items-center justify-between px-4 py-2 bg-slate-900 border-b border-slate-800 text-xs text-slate-400 font-mono">
-            <span>{activeFile.filename}</span>
+            <span>
+              templates/{template.variantId}/{activeFile.filename}
+            </span>
             <span className="tabular-nums">
-              {metrics.nonEmptyLines} code lines · {metrics.totalLines} total · {metrics.bytes} bytes
+              {metrics.nonEmptyLines} code lines · {metrics.totalLines} total ·{' '}
+              {metrics.bytes} bytes
             </span>
           </div>
 
           {activeFile.id === 'server' ? (
             <div>
               <label htmlFor="server-code-editor" className="sr-only">
-                Editable server source code for {template.name}
+                Editable server source code for {template.name} {template.frameworkName}
               </label>
               <textarea
                 id="server-code-editor"
                 value={activeContent}
-                onChange={(e) => onUpdateCustomCode(selectedRuntime, e.target.value)}
+                onChange={(e) =>
+                  onUpdateCustomCode(activeVariantId, e.target.value)
+                }
                 spellCheck={false}
                 rows={16}
                 className="w-full bg-slate-900 text-slate-100 font-mono text-xs sm:text-sm leading-relaxed p-4 focus:outline-none resize-y"
@@ -249,6 +550,9 @@ export default function TemplatesView({
                 {template.name} {template.version}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">{template.ltsNote}</p>
+              <p className="text-xs font-medium text-blue-700 mt-1">
+                {template.architecturePattern}
+              </p>
             </div>
 
             <p className="text-sm text-slate-600 leading-relaxed">

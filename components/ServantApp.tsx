@@ -9,17 +9,20 @@ import BenchmarkView from './BenchmarkView';
 import CoolifyView from './CoolifyView';
 import DocsPlanView from './DocsPlanView';
 import {
-  buildReferenceBenchmark,
-  RUNTIME_TEMPLATES,
+  ALL_TEMPLATES,
+  buildAllReferenceBenchmarks,
 } from '@/lib/servant-catalog';
 import type {
   BenchmarkSample,
   CoolifyConfigOptions,
+  PhpProductionVariant,
   RuntimeId,
+  TemplateTier,
+  VariantId,
 } from '@/lib/servant-types';
 
-const STORAGE_CODE_KEY = 'servant_custom_code_v1';
-const STORAGE_COOLIFY_KEY = 'servant_coolify_opts_v1';
+const STORAGE_CODE_KEY = 'servant_custom_code_v2';
+const STORAGE_COOLIFY_KEY = 'servant_coolify_opts_v2';
 
 const DEFAULT_COOLIFY_OPTIONS: CoolifyConfigOptions = {
   selectedRuntimes: ['go', 'node', 'python', 'php'],
@@ -29,20 +32,25 @@ const DEFAULT_COOLIFY_OPTIONS: CoolifyConfigOptions = {
   enableResourceLimits: true,
   domain: '',
   restartPolicy: 'unless-stopped',
+  tier: 'stdlib',
+  phpProductionVariant: 'php-frankenphp',
 };
 
 export default function ServantApp() {
   const [activeSection, setActiveSection] = useState<NavSection>('templates');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [selectedRuntime, setSelectedRuntime] = useState<RuntimeId>('node');
+  const [templateTier, setTemplateTier] = useState<TemplateTier>('stdlib');
+  const [phpProdVariant, setPhpProdVariant] =
+    useState<PhpProductionVariant>('php-frankenphp');
   const [customCodeMap, setCustomCodeMap] = useState<
-    Partial<Record<RuntimeId, string>>
+    Partial<Record<VariantId, string>>
   >({});
   const [coolifyOptions, setCoolifyOptions] = useState<CoolifyConfigOptions>(
     DEFAULT_COOLIFY_OPTIONS
   );
   const [benchmarks, setBenchmarks] = useState<BenchmarkSample[]>(() =>
-    RUNTIME_TEMPLATES.map((t) => buildReferenceBenchmark(t.id))
+    buildAllReferenceBenchmarks()
   );
   const [isBenchmarkRunning, setIsBenchmarkRunning] = useState(false);
   const [benchmarkError, setBenchmarkError] = useState<string | null>(null);
@@ -59,7 +67,10 @@ export default function ServantApp() {
         }
         const savedCoolify = localStorage.getItem(STORAGE_COOLIFY_KEY);
         if (savedCoolify) {
-          setCoolifyOptions(JSON.parse(savedCoolify));
+          setCoolifyOptions({
+            ...DEFAULT_COOLIFY_OPTIONS,
+            ...JSON.parse(savedCoolify),
+          });
         }
       } catch {
         // Ignore invalid localStorage data
@@ -70,9 +81,9 @@ export default function ServantApp() {
     };
   }, []);
 
-  const handleUpdateCustomCode = (runtimeId: RuntimeId, code: string) => {
+  const handleUpdateCustomCode = (variantId: VariantId, code: string) => {
     setCustomCodeMap((prev) => {
-      const next = { ...prev, [runtimeId]: code };
+      const next = { ...prev, [variantId]: code };
       try {
         localStorage.setItem(STORAGE_CODE_KEY, JSON.stringify(next));
       } catch {
@@ -82,10 +93,10 @@ export default function ServantApp() {
     });
   };
 
-  const handleResetCustomCode = (runtimeId: RuntimeId) => {
+  const handleResetCustomCode = (variantId: VariantId) => {
     setCustomCodeMap((prev) => {
       const next = { ...prev };
-      delete next[runtimeId];
+      delete next[variantId];
       try {
         localStorage.setItem(STORAGE_CODE_KEY, JSON.stringify(next));
       } catch {
@@ -112,7 +123,9 @@ export default function ServantApp() {
       const res = await fetch('/api/benchmark', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ runtimes: ['node', 'python', 'go', 'php'] }),
+        body: JSON.stringify({
+          variants: ALL_TEMPLATES.map((t) => t.variantId),
+        }),
       });
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`);
@@ -134,11 +147,17 @@ export default function ServantApp() {
     }
   };
 
-  const handleGoToCoolify = (runtimeId: RuntimeId) => {
+  const handleGoToCoolify = (
+    runtimeId: RuntimeId,
+    tier: TemplateTier,
+    phpVariant: PhpProductionVariant
+  ) => {
     handleUpdateCoolify({
       ...coolifyOptions,
       selectedRuntimes: [runtimeId],
       useCase: 'edge-micro',
+      tier,
+      phpProductionVariant: phpVariant,
     });
     setActiveSection('coolify');
   };
@@ -173,6 +192,10 @@ export default function ServantApp() {
                 <TemplatesView
                   selectedRuntime={selectedRuntime}
                   onSelectRuntime={setSelectedRuntime}
+                  templateTier={templateTier}
+                  onSelectTier={setTemplateTier}
+                  phpProdVariant={phpProdVariant}
+                  onSelectPhpProdVariant={setPhpProdVariant}
                   customCodeMap={customCodeMap}
                   onUpdateCustomCode={handleUpdateCustomCode}
                   onResetCustomCode={handleResetCustomCode}

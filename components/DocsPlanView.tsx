@@ -7,9 +7,10 @@ import {
   getAgilePlan,
   getArchitectureRecommendations,
   getHostingCostTiers,
+  getTemplatesByTier,
   HOSTING_USE_CASES,
-  RUNTIME_TEMPLATES,
 } from '@/lib/servant-catalog';
+import type { TemplateTier, VariantId } from '@/lib/servant-types';
 
 interface RepoDocItem {
   id: string;
@@ -22,6 +23,7 @@ type DocsTab = 'recommendations' | 'agile' | 'repo';
 
 export default function DocsPlanView() {
   const [activeTab, setActiveTab] = useState<DocsTab>('recommendations');
+  const [costTier, setCostTier] = useState<TemplateTier>('stdlib');
   const [docs, setDocs] = useState<RepoDocItem[]>([]);
   const [selectedDocId, setSelectedDocId] = useState<string>('readme');
   const [loadingDocs, setLoadingDocs] = useState(false);
@@ -30,6 +32,7 @@ export default function DocsPlanView() {
   const recommendations = getArchitectureRecommendations();
   const hostingTiers = getHostingCostTiers();
   const agileSteps = getAgilePlan();
+  const costRows = getTemplatesByTier(costTier);
 
   const handleTabChange = async (tab: DocsTab) => {
     setActiveTab(tab);
@@ -65,7 +68,7 @@ export default function DocsPlanView() {
       <section className="space-y-5">
         <div className="space-y-1.5 max-w-2xl">
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 [text-wrap:balance]">
-            Architecture Decisions, Agile Plan & Repo Docs
+            Architecture Decisions, Agile Plan &amp; Repo Docs
           </h1>
           <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
             Review pros/cons recommendations, copy-ready Google AI Studio sprint prompts, and the public GitHub documentation suite.
@@ -88,7 +91,7 @@ export default function DocsPlanView() {
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Pros & Cons
+            Pros &amp; Cons
           </button>
           <button
             type="button"
@@ -101,7 +104,7 @@ export default function DocsPlanView() {
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Agile Plan & Next Prompt
+            Agile Plan &amp; Next Prompt
           </button>
           <button
             type="button"
@@ -124,14 +127,20 @@ export default function DocsPlanView() {
           {recommendations.map((rec, index) => (
             <div
               key={rec.id}
-              className={index > 0 ? 'border-t border-slate-200 pt-8 space-y-5' : 'space-y-5'}
+              className={
+                index > 0
+                  ? 'border-t border-slate-200 pt-8 space-y-5'
+                  : 'space-y-5'
+              }
             >
               <div className="space-y-1.5 max-w-3xl">
                 <h2 className="text-lg font-semibold text-slate-900">
                   0{index + 1}. {rec.topic}
                 </h2>
                 <p className="text-sm text-slate-700 leading-relaxed">
-                  <strong className="font-semibold text-slate-900">Preference:</strong>{' '}
+                  <strong className="font-semibold text-slate-900">
+                    Preference:
+                  </strong>{' '}
                   {rec.preferenceSummary}
                 </p>
               </div>
@@ -164,7 +173,9 @@ export default function DocsPlanView() {
 
                     <div className="space-y-2.5 text-xs border-t border-slate-100 pt-3">
                       <div>
-                        <div className="font-semibold text-emerald-700 mb-1">Pros</div>
+                        <div className="font-semibold text-emerald-700 mb-1">
+                          Pros
+                        </div>
                         <ul className="space-y-1 text-slate-600 list-disc pl-4">
                           {opt.pros.map((p) => (
                             <li key={p}>{p}</li>
@@ -172,7 +183,9 @@ export default function DocsPlanView() {
                         </ul>
                       </div>
                       <div>
-                        <div className="font-semibold text-amber-700 mb-1">Cons</div>
+                        <div className="font-semibold text-amber-700 mb-1">
+                          Cons
+                        </div>
                         <ul className="space-y-1 text-slate-600 list-disc pl-4">
                           {opt.cons.map((c) => (
                             <li key={c}>{c}</li>
@@ -192,8 +205,10 @@ export default function DocsPlanView() {
                 04. Monthly Hosting Cost Estimation by Platform Tier
               </h2>
               <p className="text-sm text-slate-700 leading-relaxed">
-                <strong className="font-semibold text-slate-900">Preference:</strong>{' '}
-                Deploy SERVANT containers on Coolify with a flat $4.50–$6.00/mo VPS so always-on agent endpoints cost ~$0.17–$0.83/mo per container without serverless cold starts or per-service PaaS markups.
+                <strong className="font-semibold text-slate-900">
+                  Preference:
+                </strong>{' '}
+                Deploy SERVANT containers on Coolify with a flat $4.50–$6.00/mo VPS so always-on agent endpoints cost ~$0.10–$1.67/mo per container without serverless cold starts or per-service PaaS markups.
               </p>
             </div>
 
@@ -229,7 +244,9 @@ export default function DocsPlanView() {
 
                   <div className="space-y-2.5 text-xs border-t border-slate-100 pt-3">
                     <div>
-                      <div className="font-semibold text-emerald-700 mb-1">Pros</div>
+                      <div className="font-semibold text-emerald-700 mb-1">
+                        Pros
+                      </div>
                       <ul className="space-y-1 text-slate-600 list-disc pl-4">
                         {tier.pros.map((p) => (
                           <li key={p}>{p}</li>
@@ -237,7 +254,9 @@ export default function DocsPlanView() {
                       </ul>
                     </div>
                     <div>
-                      <div className="font-semibold text-amber-700 mb-1">Cons</div>
+                      <div className="font-semibold text-amber-700 mb-1">
+                        Cons
+                      </div>
                       <ul className="space-y-1 text-slate-600 list-disc pl-4">
                         {tier.cons.map((c) => (
                           <li key={c}>{c}</li>
@@ -250,35 +269,89 @@ export default function DocsPlanView() {
             </div>
 
             <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-              <div className="border-b border-slate-200 px-5 py-3 bg-slate-50/70">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3 bg-slate-50/70">
                 <h3 className="text-sm font-semibold text-slate-900">
-                  Per-Runtime Monthly Cost Share (Balanced Agent Worker Caps)
+                  Per-Variant Monthly Cost Share (Balanced Agent Worker Caps)
                 </h3>
+                <div
+                  role="group"
+                  aria-label="Per-variant cost table tier"
+                  className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setCostTier('stdlib')}
+                    aria-pressed={costTier === 'stdlib'}
+                    className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                      costTier === 'stdlib'
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Stdlib (4)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCostTier('production')}
+                    aria-pressed={costTier === 'production'}
+                    className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                      costTier === 'production'
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Production (5)
+                  </button>
+                </div>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-slate-200 text-xs font-semibold text-slate-600">
-                      <th className="py-2.5 px-5">Runtime</th>
+                      <th className="py-2.5 px-5">Runtime &amp; Variant</th>
+                      <th className="py-2.5 px-4 text-right">Containers</th>
                       <th className="py-2.5 px-4 text-right">Memory Cap</th>
-                      <th className="py-2.5 px-4 text-right">Density (1 GB VPS)</th>
-                      <th className="py-2.5 px-4 text-right">Entry $5/mo VPS Share</th>
-                      <th className="py-2.5 px-5 text-right">4 GB Hetzner Share</th>
+                      <th className="py-2.5 px-4 text-right">
+                        Density (1 GB VPS)
+                      </th>
+                      <th className="py-2.5 px-4 text-right">
+                        Entry $5/mo VPS Share
+                      </th>
+                      <th className="py-2.5 px-5 text-right">
+                        4 GB Hetzner Share
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-xs">
-                    {RUNTIME_TEMPLATES.map((rt) => {
-                      const est = calculateStackMonthlyCost([rt.id], 'balanced-api');
+                    {costRows.map((rt) => {
+                      const phpVariant =
+                        rt.variantId === 'php-fpm-nginx'
+                          ? 'php-fpm-nginx'
+                          : 'php-frankenphp';
+                      const est = calculateStackMonthlyCost([rt.id], 'balanced-api', {
+                        tier: rt.tier,
+                        phpProductionVariant: phpVariant,
+                      });
+                      const cap =
+                        rt.tier === 'stdlib'
+                          ? HOSTING_USE_CASES['balanced-api'].memoryCap[rt.id]
+                          : HOSTING_USE_CASES['balanced-api'].productionMemoryCap[
+                              rt.variantId as Exclude<VariantId, typeof rt.id>
+                            ].total;
+
                       return (
-                        <tr key={rt.id} className="h-10">
-                          <td className="py-2 px-5 font-medium text-slate-900">
-                            {rt.name} {rt.version}
+                        <tr key={rt.variantId} className="h-10">
+                          <td className="py-2 px-5 font-medium text-slate-900 whitespace-nowrap">
+                            {rt.name} · {rt.frameworkName}
                           </td>
                           <td className="py-2 px-4 text-right font-mono tabular-nums text-slate-700">
-                            {HOSTING_USE_CASES['balanced-api'].memoryCap[rt.id]}
+                            {rt.containerCount}x
                           </td>
                           <td className="py-2 px-4 text-right font-mono tabular-nums text-slate-700">
-                            {est.maxCopiesOn1GbVps} containers
+                            {cap}
+                          </td>
+                          <td className="py-2 px-4 text-right font-mono tabular-nums text-slate-700">
+                            {est.maxCopiesOn1GbVps} stacks
                           </td>
                           <td className="py-2 px-4 text-right font-mono tabular-nums font-semibold text-slate-900">
                             ${est.entryVpsMonthlyShareUsd.toFixed(2)} / mo
@@ -333,12 +406,17 @@ export default function DocsPlanView() {
                       className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
                     >
                       {copiedKey === step.sprint ? (
-                        <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                        <Check
+                          className="h-3.5 w-3.5 text-emerald-600"
+                          aria-hidden="true"
+                        />
                       ) : (
                         <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                       )}
                       <span>
-                        {copiedKey === step.sprint ? 'Copied Prompt' : 'Copy Prompt'}
+                        {copiedKey === step.sprint
+                          ? 'Copied Prompt'
+                          : 'Copy Prompt'}
                       </span>
                     </button>
                   </div>
@@ -356,7 +434,9 @@ export default function DocsPlanView() {
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <div className="lg:col-span-3 rounded-xl border border-slate-200 bg-white p-2 space-y-1">
             {loadingDocs && docs.length === 0 ? (
-              <div className="p-3 text-xs text-slate-500">Loading repository files...</div>
+              <div className="p-3 text-xs text-slate-500">
+                Loading repository files...
+              </div>
             ) : (
               docs.map((doc) => (
                 <button
@@ -391,11 +471,16 @@ export default function DocsPlanView() {
                     className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
                   >
                     {copiedKey === activeDoc.id ? (
-                      <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                      <Check
+                        className="h-3.5 w-3.5 text-emerald-600"
+                        aria-hidden="true"
+                      />
                     ) : (
                       <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                     )}
-                    <span>{copiedKey === activeDoc.id ? 'Copied' : 'Copy Markdown'}</span>
+                    <span>
+                      {copiedKey === activeDoc.id ? 'Copied' : 'Copy Markdown'}
+                    </span>
                   </button>
                 </div>
                 <pre className="p-5 text-xs sm:text-sm font-mono text-slate-800 whitespace-pre-wrap leading-relaxed overflow-x-auto max-h-[600px]">

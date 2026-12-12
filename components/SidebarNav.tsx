@@ -28,7 +28,7 @@ const NAV_ITEMS: {
   {
     id: 'templates',
     label: 'Templates',
-    sublabel: '4 LTS runtimes',
+    sublabel: 'Stdlib & 5 prod variants',
     icon: Code2,
   },
   {
@@ -40,7 +40,7 @@ const NAV_ITEMS: {
   {
     id: 'coolify',
     label: 'Coolify Deploy',
-    sublabel: 'Compose generator',
+    sublabel: 'Compose & cost studio',
     icon: Container,
   },
   {
@@ -129,7 +129,7 @@ export default function SidebarNav({
 
       <div className="border-t border-slate-100 pt-4 px-2 space-y-1.5 text-xs text-slate-500">
         <div className="font-medium text-slate-700">SERvers for Agent Native Teams</div>
-        <div>V1 Minimal JSON API · MIT License</div>
+        <div>Stdlib &amp; Production · MIT License</div>
       </div>
     </div>
   );

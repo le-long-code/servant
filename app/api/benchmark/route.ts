@@ -4,14 +4,17 @@ import { readFile } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import {
+  ALL_TEMPLATES,
+  buildAllReferenceBenchmarks,
   buildReferenceBenchmark,
   calculateCodeMetrics,
-  getRuntimeTemplate,
-  RUNTIME_TEMPLATES,
+  getVariantTemplate,
 } from '@/lib/servant-catalog';
-import type { BenchmarkSample, RuntimeId } from '@/lib/servant-types';
+import type { BenchmarkSample, VariantId } from '@/lib/servant-types';
 
-const VALID_RUNTIMES = new Set<RuntimeId>(['node', 'python', 'go', 'php']);
+const VALID_VARIANTS = new Set<VariantId>(
+  ALL_TEMPLATES.map((t) => t.variantId)
+);
 
 function getFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -63,17 +66,17 @@ function percentile(sorted: number[], p: number): number {
   return Number(sorted[idx].toFixed(2));
 }
 
-async function runLiveHostProbe(runtimeId: 'node' | 'python'): Promise<BenchmarkSample | null> {
-  const template = getRuntimeTemplate(runtimeId);
+async function runLiveHostProbe(variantId: 'node' | 'python'): Promise<BenchmarkSample | null> {
+  const template = getVariantTemplate(variantId);
   const entryPath =
-    runtimeId === 'node'
+    variantId === 'node'
       ? path.join(process.cwd(), 'templates', 'node', 'server.mjs')
       : path.join(process.cwd(), 'templates', 'python', 'server.py');
 
   const source = await readFile(entryPath, 'utf8');
   const codeMetrics = calculateCodeMetrics(source);
   const port = await getFreePort();
-  const cmd = runtimeId === 'node' ? process.execPath : 'python3';
+  const cmd = variantId === 'node' ? process.execPath : 'python3';
 
   const spawnStart = performance.now();
   const child = spawn(cmd, [entryPath], {
@@ -85,7 +88,6 @@ async function runLiveHostProbe(runtimeId: 'node' | 'python'): Promise<Benchmark
     await waitForServer(`http://127.0.0.1:${port}/health`, 4000);
     const coldStartMs = Number((performance.now() - spawnStart).toFixed(1));
 
-    // Warmup calls
     for (let i = 0; i < 5; i++) {
       await fetch(`http://127.0.0.1:${port}/`, { cache: 'no-store' });
     }
@@ -111,10 +113,14 @@ async function runLiveHostProbe(runtimeId: 'node' | 'python'): Promise<Benchmark
     );
 
     return {
-      runtimeId,
+      runtimeId: template.id,
+      variantId: template.variantId,
+      tier: template.tier,
+      frameworkName: template.frameworkName,
+      containerCount: template.containerCount,
       runtimeName: template.name,
       version:
-        runtimeId === 'node'
+        variantId === 'node'
           ? `${template.version} (Host ${process.version})`
           : `${template.version} (Host Python3)`,
       mode: 'live',
@@ -144,8 +150,19 @@ async function runLiveHostProbe(runtimeId: 'node' | 'python'): Promise<Benchmark
   }
 }
 
+async function buildDiskBackedReference(variantId: VariantId): Promise<BenchmarkSample> {
+  const template = getVariantTemplate(variantId);
+  const entryPath = path.join(process.cwd(), 'templates', variantId, template.entryFile);
+  try {
+    const source = await readFile(entryPath, 'utf8');
+    return buildReferenceBenchmark(variantId, source);
+  } catch {
+    return buildReferenceBenchmark(variantId);
+  }
+}
+
 export async function GET() {
-  const baselines = RUNTIME_TEMPLATES.map((t) => buildReferenceBenchmark(t.id));
+  const baselines = buildAllReferenceBenchmarks();
   return NextResponse.json({
     hostCapabilities: {
       node: true,
@@ -158,28 +175,31 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
-  let requested: RuntimeId[] = ['node', 'python', 'go', 'php'];
+  let requested: VariantId[] = ALL_TEMPLATES.map((t) => t.variantId);
   try {
-    const body = (await req.json()) as { runtimes?: string[] };
-    if (Array.isArray(body?.runtimes) && body.runtimes.length > 0) {
-      const filtered = body.runtimes.filter((r): r is RuntimeId =>
-        VALID_RUNTIMES.has(r as RuntimeId)
+    const body = (await req.json()) as { runtimes?: string[]; variants?: string[] };
+    const rawList = Array.isArray(body?.variants) && body.variants.length > 0
+      ? body.variants
+      : body?.runtimes;
+    if (Array.isArray(rawList) && rawList.length > 0) {
+      const filtered = rawList.filter((r): r is VariantId =>
+        VALID_VARIANTS.has(r as VariantId)
       );
       if (filtered.length > 0) {
         requested = filtered;
       }
     }
   } catch {
-    // Default to all runtimes when body is empty
+    // Default to all variants when body is empty
   }
 
   const results: BenchmarkSample[] = [];
-  for (const rt of requested) {
-    if (rt === 'node' || rt === 'python') {
-      const live = await runLiveHostProbe(rt);
-      results.push(live ?? buildReferenceBenchmark(rt));
+  for (const variantId of requested) {
+    if (variantId === 'node' || variantId === 'python') {
+      const live = await runLiveHostProbe(variantId);
+      results.push(live ?? (await buildDiskBackedReference(variantId)));
     } else {
-      results.push(buildReferenceBenchmark(rt));
+      results.push(await buildDiskBackedReference(variantId));
     }
   }
 

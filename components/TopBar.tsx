@@ -42,7 +42,7 @@ export default function TopBar({
           </span>
           <span aria-hidden="true">/</span>
           <span className="hidden sm:inline whitespace-nowrap shrink-0">
-            V1 Minimal JSON
+            Stdlib &amp; Production
           </span>
           <span className="hidden sm:inline" aria-hidden="true">
             /

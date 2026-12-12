@@ -7,13 +7,13 @@ SERVANT is structured into focused, single-conversation sprints designed for **G
 | Sprint | Focus | Mode | Status |
 | :--- | :--- | :--- | :--- |
 | **Sprint 1 (V1)** | 4 LTS minimal JSON servers, Coolify compose generator, live Node/Python host benchmarker, GitHub docs | Build (Ultra) | Complete |
-| **Sprint 2 (V1.1)** | Production variants (Fastify / FastAPI / Fiber / FrankenPHP & PHP-FPM + Nginx) + framework & sidecar overhead benchmarks | Build | Next |
-| **Sprint 3 (V1.2)** | Shared database benchmark history (Cloud SQL or Firestore) for Coolify regression tracking + PR Markdown reports + Coolify webhooks | Plan | Planned |
+| **Sprint 2 (V1.1)** | Production variants (Fastify / FastAPI / Fiber / FrankenPHP & PHP-FPM + Nginx) + Stdlib vs. Production comparison toggles | Build (Ultra) | Complete |
+| **Sprint 3 (V1.2)** | Shared database benchmark history (Cloud SQL or Firestore) for Coolify regression tracking + PR Markdown reports + Coolify webhooks | Plan | Next |
 | **Sprint 4 (V2.0)** | Agent-native CLI & MCP server endpoint so autonomous coding agents can request and verify templates programmatically | Build | Planned |
 | **Sprint 5 (V2.1)** | Multi-region container probe runner + GitHub repository ZIP/PR exporter | Build | Planned |
 
 ## Conversation Hygiene Rules for AI Studio
 
 1. **One vertical slice per conversation**: Keep each prompt scoped to 1–2 user-facing workflows and 1 verification pass.
-2. **State persistence boundary**: Use local files + `localStorage` for V1 stateless tooling; introduce Firestore or Cloud SQL in Sprint 3 only when multi-user history or shared leaderboards are required.
+2. **State persistence boundary**: Use local files + `localStorage` for V1/V1.1 stateless tooling; introduce Firestore or Cloud SQL in Sprint 3 only when multi-user history or shared leaderboards are required.
 3. **Copy-ready handoff**: Always end every session with the next Sprint Prompt and recommended AI Studio Mode (`Build` vs `Plan`).

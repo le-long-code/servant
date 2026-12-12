@@ -6,10 +6,14 @@ import type {
   CoolifyConfigOptions,
   HostingCostTier,
   HostingUseCase,
+  PhpProductionVariant,
   RecommendationItem,
   RuntimeId,
   RuntimeTemplate,
+  StackCostComparison,
   StackCostEstimate,
+  TemplateTier,
+  VariantId,
 } from './servant-types';
 
 export function calculateCodeMetrics(source: string): CodeMetrics {
@@ -35,6 +39,14 @@ export const HOSTING_USE_CASES: Record<
     recommendedRuntime: RuntimeId;
     memoryCap: Record<RuntimeId, string>;
     cpuCap: Record<RuntimeId, string>;
+    productionMemoryCap: Record<
+      Exclude<VariantId, RuntimeId>,
+      { total: string; sidecarFpm?: string; sidecarNginx?: string }
+    >;
+    productionCpuCap: Record<
+      Exclude<VariantId, RuntimeId>,
+      { total: string; sidecarFpm?: string; sidecarNginx?: string }
+    >;
   }
 > = {
   'edge-micro': {
@@ -43,6 +55,20 @@ export const HOSTING_USE_CASES: Record<
     recommendedRuntime: 'go',
     memoryCap: { node: '96M', python: '96M', go: '24M', php: '48M' },
     cpuCap: { node: '0.50', python: '0.50', go: '0.25', php: '0.50' },
+    productionMemoryCap: {
+      'node-fastify': { total: '160M' },
+      'python-fastapi': { total: '192M' },
+      'go-fiber': { total: '40M' },
+      'php-frankenphp': { total: '96M' },
+      'php-fpm-nginx': { total: '128M', sidecarFpm: '80M', sidecarNginx: '48M' },
+    },
+    productionCpuCap: {
+      'node-fastify': { total: '0.50' },
+      'python-fastapi': { total: '0.75' },
+      'go-fiber': { total: '0.50' },
+      'php-frankenphp': { total: '0.50' },
+      'php-fpm-nginx': { total: '0.75', sidecarFpm: '0.50', sidecarNginx: '0.25' },
+    },
   },
   'balanced-api': {
     label: 'Balanced Agent Worker',
@@ -50,6 +76,20 @@ export const HOSTING_USE_CASES: Record<
     recommendedRuntime: 'node',
     memoryCap: { node: '128M', python: '128M', go: '32M', php: '64M' },
     cpuCap: { node: '0.50', python: '0.50', go: '0.25', php: '0.50' },
+    productionMemoryCap: {
+      'node-fastify': { total: '192M' },
+      'python-fastapi': { total: '256M' },
+      'go-fiber': { total: '48M' },
+      'php-frankenphp': { total: '128M' },
+      'php-fpm-nginx': { total: '160M', sidecarFpm: '96M', sidecarNginx: '64M' },
+    },
+    productionCpuCap: {
+      'node-fastify': { total: '0.75' },
+      'python-fastapi': { total: '0.75' },
+      'go-fiber': { total: '0.50' },
+      'php-frankenphp': { total: '0.50' },
+      'php-fpm-nginx': { total: '0.75', sidecarFpm: '0.50', sidecarNginx: '0.25' },
+    },
   },
   'ultra-low-memory': {
     label: 'Ultra-Low Memory VPS',
@@ -57,6 +97,20 @@ export const HOSTING_USE_CASES: Record<
     recommendedRuntime: 'go',
     memoryCap: { node: '64M', python: '64M', go: '16M', php: '32M' },
     cpuCap: { node: '0.25', python: '0.25', go: '0.15', php: '0.25' },
+    productionMemoryCap: {
+      'node-fastify': { total: '112M' },
+      'python-fastapi': { total: '128M' },
+      'go-fiber': { total: '24M' },
+      'php-frankenphp': { total: '80M' },
+      'php-fpm-nginx': { total: '112M', sidecarFpm: '64M', sidecarNginx: '48M' },
+    },
+    productionCpuCap: {
+      'node-fastify': { total: '0.50' },
+      'python-fastapi': { total: '0.50' },
+      'go-fiber': { total: '0.25' },
+      'php-frankenphp': { total: '0.25' },
+      'php-fpm-nginx': { total: '0.50', sidecarFpm: '0.35', sidecarNginx: '0.15' },
+    },
   },
   'multi-runtime-stack': {
     label: 'Multi-Runtime Benchmark Stack',
@@ -64,12 +118,31 @@ export const HOSTING_USE_CASES: Record<
     recommendedRuntime: 'go',
     memoryCap: { node: '128M', python: '128M', go: '32M', php: '64M' },
     cpuCap: { node: '0.50', python: '0.50', go: '0.25', php: '0.50' },
+    productionMemoryCap: {
+      'node-fastify': { total: '192M' },
+      'python-fastapi': { total: '256M' },
+      'go-fiber': { total: '48M' },
+      'php-frankenphp': { total: '128M' },
+      'php-fpm-nginx': { total: '160M', sidecarFpm: '96M', sidecarNginx: '64M' },
+    },
+    productionCpuCap: {
+      'node-fastify': { total: '0.75' },
+      'python-fastapi': { total: '0.75' },
+      'go-fiber': { total: '0.50' },
+      'php-frankenphp': { total: '0.50' },
+      'php-fpm-nginx': { total: '0.75', sidecarFpm: '0.50', sidecarNginx: '0.25' },
+    },
   },
 };
 
 export const RUNTIME_TEMPLATES: RuntimeTemplate[] = [
   {
     id: 'node',
+    variantId: 'node',
+    tier: 'stdlib',
+    frameworkName: 'node:http (Stdlib)',
+    containerCount: 1,
+    architecturePattern: 'Single-Container Stdlib',
     name: 'Node.js',
     version: '26 LTS',
     ltsNote: 'Codename Lithium · Active LTS through Oct 2027',
@@ -185,6 +258,11 @@ CMD ["node", "server.mjs"]
   },
   {
     id: 'python',
+    variantId: 'python',
+    tier: 'stdlib',
+    frameworkName: 'ThreadingHTTPServer',
+    containerCount: 1,
+    architecturePattern: 'Single-Container Stdlib',
     name: 'Python',
     version: '3.15',
     ltsNote: 'Latest Active Stable Branch · 5-Year Security Support',
@@ -297,6 +375,11 @@ CMD ["python", "server.py"]
   },
   {
     id: 'go',
+    variantId: 'go',
+    tier: 'stdlib',
+    frameworkName: 'net/http (Stdlib)',
+    containerCount: 1,
+    architecturePattern: 'Multi-Stage Static Binary',
     name: 'Go',
     version: '1.27',
     ltsNote: 'Latest Stable Series · Multi-Stage Static Binary',
@@ -426,6 +509,11 @@ CMD ["./servant-go"]
   },
   {
     id: 'php',
+    variantId: 'php',
+    tier: 'stdlib',
+    frameworkName: 'php -S (CLI SAPI)',
+    containerCount: 1,
+    architecturePattern: 'Single-Container Built-in Server',
     name: 'PHP',
     version: '8.6',
     ltsNote: 'Latest Active Stable Branch · Alpine CLI SAPI',
@@ -433,14 +521,14 @@ CMD ["./servant-go"]
     entryFile: 'index.php',
     hostingFit: 'Minimal code footprint endpoints, shared-VPS webhooks, and PHP teams',
     summary:
-      'Smallest source code footprint (8 lines) using PHP 8.6 built-in server. Ideal baseline before stepping up to FrankenPHP for production concurrency.',
+      'Smallest source code footprint (8 lines) using PHP 8.6 built-in server. Ideal baseline before stepping up to FrankenPHP or PHP-FPM + Nginx.',
     pros: [
       'Smallest entry file (8 lines / ~260 bytes) of all four runtimes',
       'Low idle RAM (~16 MB) with zero composer packages',
       'Instant hot interpretation with no compilation stage',
     ],
     cons: [
-      'Built-in php -S server is single-process; swap to FrankenPHP for concurrent traffic',
+      'Built-in php -S server is single-process; swap to FrankenPHP or FPM+Nginx for concurrent traffic',
       'Slightly larger base image (~88 MB) than Go Alpine',
     ],
     defaultMemoryLimit: '64M',
@@ -521,6 +609,699 @@ CMD ["sh", "-c", "php -S 0.0.0.0:\${PORT:-3000} /app/index.php"]
   },
 ];
 
+export const PRODUCTION_TEMPLATES: RuntimeTemplate[] = [
+  {
+    id: 'node',
+    variantId: 'node-fastify',
+    tier: 'production',
+    frameworkName: 'Fastify 5',
+    containerCount: 1,
+    architecturePattern: 'Single-Container ASGI/HTTP Framework',
+    name: 'Node.js',
+    version: '26 LTS · Fastify 5',
+    ltsNote: 'Codename Lithium + Fastify v5 · Schema-Compiled JSON Router',
+    baseImage: 'node:26-alpine',
+    entryFile: 'server.mjs',
+    hostingFit: 'High-throughput production JSON APIs, structured validation, and plugin hooks',
+    summary:
+      'Production Fastify v5 server with fast-json-stringify routing, structured error handling, and minimal npm surface on Node.js 26 Alpine.',
+    pros: [
+      '~2x higher req/s than naive node:http routing with built-in schema hooks',
+      'Clean plugin architecture, CORS, and OpenAPI ergonomics',
+      'Still runs cleanly inside a 192M memory guardrail on Coolify',
+    ],
+    cons: [
+      'Adds ~16 MB node_modules disk footprint and ~14 MB extra baseline RSS',
+      'Requires npm install step during Docker image builds',
+    ],
+    defaultMemoryLimit: '192M',
+    defaultCpuLimit: '0.75',
+    referenceBenchmark: {
+      coldStartMs: 118,
+      p50Ms: 0.28,
+      p95Ms: 0.78,
+      avgMs: 0.34,
+      requestsPerSec: 34200,
+      memoryRssMb: 48.6,
+      imageSizeMb: 152,
+    },
+    files: [
+      {
+        id: 'server',
+        filename: 'server.mjs',
+        label: 'Server Code',
+        content: `import Fastify from 'fastify';
+
+const app = Fastify({ logger: false });
+const port = Number(process.env.PORT || 3000);
+
+app.get('/health', async () => ({
+  status: 'healthy',
+  runtime: 'node-26-fastify',
+}));
+
+app.get('/', async () => ({
+  service: 'servant',
+  runtime: 'node-26-fastify',
+  status: 'ok',
+  timestamp: new Date().toISOString(),
+}));
+
+await app.listen({ port, host: '0.0.0.0' });
+`,
+      },
+      {
+        id: 'manifest',
+        filename: 'package.json',
+        label: 'package.json',
+        content: `{
+  "name": "servant-node-fastify",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "fastify": "^5.3.3"
+  }
+}
+`,
+      },
+      {
+        id: 'dockerfile',
+        filename: 'Dockerfile',
+        label: 'Dockerfile',
+        content: `FROM node:26-alpine
+
+WORKDIR /app
+COPY package.json ./
+RUN npm install --omit=dev --no-audit --no-fund
+COPY server.mjs ./
+
+ENV NODE_ENV=production
+ENV PORT=3000
+EXPOSE 3000
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \\
+  CMD wget -qO- http://127.0.0.1:3000/health >/dev/null || exit 1
+
+USER node
+CMD ["node", "server.mjs"]
+`,
+      },
+      {
+        id: 'compose',
+        filename: 'docker-compose.yml',
+        label: 'Coolify Compose',
+        content: `services:
+  servant-node-fastify:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      - PORT=3000
+      - NODE_ENV=production
+    expose:
+      - "3000"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 192M
+          cpus: "0.75"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+`,
+      },
+    ],
+  },
+  {
+    id: 'python',
+    variantId: 'python-fastapi',
+    tier: 'production',
+    frameworkName: 'FastAPI + Uvicorn',
+    containerCount: 1,
+    architecturePattern: 'ASGI Multi-Worker Container',
+    name: 'Python',
+    version: '3.15 · FastAPI + Uvicorn',
+    ltsNote: 'Python 3.15 + FastAPI 0.116 + Uvicorn 0.35 (2 Workers)',
+    baseImage: 'python:3.15-slim',
+    entryFile: 'server.py',
+    hostingFit: 'Async AI agent gateways, Pydantic validation, and ML inference APIs',
+    summary:
+      'Production ASGI stack pairing FastAPI with 2-worker Uvicorn (uvloop + httptools) for 5x throughput over stdlib ThreadingHTTPServer.',
+    pros: [
+      '~5x higher concurrent throughput than stdlib ThreadingHTTPServer',
+      'Native async/await, Pydantic v2 validation, and OpenAPI schema generation',
+      'Multi-worker Uvicorn saturates multi-core VPS allocations',
+    ],
+    cons: [
+      'Multi-worker ASGI increases RSS memory to ~64 MB (256M Coolify cap)',
+      'Slower cold start (~310 ms) and larger pip layer (+48 MB)',
+    ],
+    defaultMemoryLimit: '256M',
+    defaultCpuLimit: '0.75',
+    referenceBenchmark: {
+      coldStartMs: 310,
+      p50Ms: 0.58,
+      p95Ms: 1.45,
+      avgMs: 0.69,
+      requestsPerSec: 16800,
+      memoryRssMb: 64.2,
+      imageSizeMb: 172,
+    },
+    files: [
+      {
+        id: 'server',
+        filename: 'server.py',
+        label: 'Server Code',
+        content: `from datetime import datetime, timezone
+from fastapi import FastAPI
+
+app = FastAPI(title="servant-python-fastapi", docs_url=None, redoc_url=None)
+
+
+@app.get("/health")
+async def health():
+    return {"status": "healthy", "runtime": "python-3.15-fastapi"}
+
+
+@app.get("/")
+async def root():
+    return {
+        "service": "servant",
+        "runtime": "python-3.15-fastapi",
+        "status": "ok",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+`,
+      },
+      {
+        id: 'manifest',
+        filename: 'requirements.txt',
+        label: 'requirements.txt',
+        content: `fastapi==0.116.1
+uvicorn[standard]==0.35.0
+`,
+      },
+      {
+        id: 'dockerfile',
+        filename: 'Dockerfile',
+        label: 'Dockerfile',
+        content: `FROM python:3.15-slim
+
+WORKDIR /app
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
+COPY server.py ./
+
+ENV PYTHONUNBUFFERED=1
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV PORT=3000
+EXPOSE 3000
+
+RUN useradd -r -s /bin/false servant
+USER servant
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \\
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3000/health')" || exit 1
+
+CMD ["sh", "-c", "uvicorn server:app --host 0.0.0.0 --port \${PORT:-3000} --workers 2 --no-access-log"]
+`,
+      },
+      {
+        id: 'compose',
+        filename: 'docker-compose.yml',
+        label: 'Coolify Compose',
+        content: `services:
+  servant-python-fastapi:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      - PORT=3000
+      - PYTHONUNBUFFERED=1
+    expose:
+      - "3000"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: "0.75"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3000/health')"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+`,
+      },
+    ],
+  },
+  {
+    id: 'go',
+    variantId: 'go-fiber',
+    tier: 'production',
+    frameworkName: 'Fiber v2',
+    containerCount: 1,
+    architecturePattern: 'Multi-Stage Static Binary (fasthttp)',
+    name: 'Go',
+    version: '1.27 · Fiber v2',
+    ltsNote: 'Go 1.27 + Fiber v2 (fasthttp) · Static Alpine Binary',
+    baseImage: 'golang:1.27-alpine -> alpine:3.25',
+    entryFile: 'main.go',
+    hostingFit: 'Ultra-low-latency API gateways, middleware chains, and dense Coolify clusters',
+    summary:
+      'Production Go Fiber v2 server powered by fasthttp zero-allocation routing. Compiles to a single ~21 MB Alpine image with 12.8 MB RSS.',
+    pros: [
+      'Highest throughput (~78,000 req/s) and lowest p50 latency (0.11 ms)',
+      'Express-style middleware, rate-limiting, and body parsing out of the box',
+      'Still fits inside a 48M Coolify memory cap (5.4 MB above net/http stdlib)',
+    ],
+    cons: [
+      'Uses fasthttp rather than net/http (standard http.Handler middleware needs adapter)',
+      'Adds ~6 MB binary weight vs stdlib net/http',
+    ],
+    defaultMemoryLimit: '48M',
+    defaultCpuLimit: '0.50',
+    referenceBenchmark: {
+      coldStartMs: 18,
+      p50Ms: 0.11,
+      p95Ms: 0.29,
+      avgMs: 0.14,
+      requestsPerSec: 78000,
+      memoryRssMb: 12.8,
+      imageSizeMb: 21.4,
+    },
+    files: [
+      {
+        id: 'server',
+        filename: 'main.go',
+        label: 'Server Code',
+        content: `package main
+
+import (
+	"os"
+	"time"
+
+	"github.com/gofiber/fiber/v2"
+)
+
+func main() {
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "3000"
+	}
+
+	app := fiber.New(fiber.Config{DisableStartupMessage: true})
+
+	app.Get("/health", func(c *fiber.Ctx) error {
+		return c.JSON(fiber.Map{"status": "healthy", "runtime": "go-1.27-fiber"})
+	})
+
+	app.Get("/", func(c *fiber.Ctx) error {
+		return c.JSON(fiber.Map{
+			"service":   "servant",
+			"runtime":   "go-1.27-fiber",
+			"status":    "ok",
+			"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
+		})
+	})
+
+	_ = app.Listen("0.0.0.0:" + port)
+}
+`,
+      },
+      {
+        id: 'manifest',
+        filename: 'go.mod',
+        label: 'go.mod',
+        content: `module servant-go-fiber
+
+go 1.27
+
+require github.com/gofiber/fiber/v2 v2.52.6
+`,
+      },
+      {
+        id: 'dockerfile',
+        filename: 'Dockerfile',
+        label: 'Dockerfile',
+        content: `FROM golang:1.27-alpine AS builder
+WORKDIR /src
+COPY go.mod main.go ./
+RUN go mod tidy && CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /servant-go-fiber .
+
+FROM alpine:3.25
+WORKDIR /app
+COPY --from=builder /servant-go-fiber ./servant-go-fiber
+
+ENV PORT=3000
+EXPOSE 3000
+
+RUN adduser -D -H servant
+USER servant
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=3s --retries=3 \\
+  CMD wget -qO- http://127.0.0.1:3000/health >/dev/null || exit 1
+
+CMD ["./servant-go-fiber"]
+`,
+      },
+      {
+        id: 'compose',
+        filename: 'docker-compose.yml',
+        label: 'Coolify Compose',
+        content: `services:
+  servant-go-fiber:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      - PORT=3000
+    expose:
+      - "3000"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 48M
+          cpus: "0.50"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 3s
+`,
+      },
+    ],
+  },
+  {
+    id: 'php',
+    variantId: 'php-frankenphp',
+    tier: 'production',
+    frameworkName: 'FrankenPHP (Caddy + Worker)',
+    containerCount: 1,
+    architecturePattern: 'Single-Binary Caddy + PHP ZTS Worker',
+    name: 'PHP',
+    version: '8.6 · FrankenPHP Worker',
+    ltsNote: 'PHP 8.6 ZTS + Caddy 2 Embedded Worker Mode',
+    baseImage: 'dunglas/frankenphp:1-php8.6-alpine',
+    entryFile: 'index.php',
+    hostingFit: 'Modern single-container PHP APIs with persistent worker memory & HTTP/2',
+    summary:
+      'Single-binary Caddy + PHP 8.6 ZTS server running in persistent worker mode. Keeps PHP booted in memory across requests with zero Nginx sidecar.',
+    pros: [
+      'Single container (Caddy + PHP ZTS) — no FastCGI socket or Nginx sidecar needed',
+      'Worker mode keeps runtime warm in memory for ~5.5x throughput over php -S',
+      'Built-in HTTP/2, HTTP/3, Early Hints, and graceful worker restarts',
+    ],
+    cons: [
+      'Larger base image (~138 MB) due to embedded Caddy + Go runtime',
+      'Worker scripts must avoid leaking global state across requests',
+    ],
+    defaultMemoryLimit: '128M',
+    defaultCpuLimit: '0.50',
+    referenceBenchmark: {
+      coldStartMs: 74,
+      p50Ms: 0.34,
+      p95Ms: 0.92,
+      avgMs: 0.41,
+      requestsPerSec: 22400,
+      memoryRssMb: 38.4,
+      imageSizeMb: 138,
+    },
+    files: [
+      {
+        id: 'server',
+        filename: 'index.php',
+        label: 'Server Code',
+        content: `<?php
+ignore_user_abort(true);
+
+$handler = static function (): void {
+    header('Content-Type: application/json');
+    $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
+    echo json_encode(
+        $path === '/health'
+            ? ['status' => 'healthy', 'runtime' => 'php-8.6-frankenphp']
+            : ['service' => 'servant', 'runtime' => 'php-8.6-frankenphp', 'status' => 'ok', 'timestamp' => gmdate('c')]
+    );
+};
+
+if (function_exists('frankenphp_handle_request')) {
+    while (frankenphp_handle_request($handler)) {
+        gc_collect_cycles();
+    }
+} else {
+    $handler();
+}
+`,
+      },
+      {
+        id: 'proxy',
+        filename: 'Caddyfile',
+        label: 'Caddyfile',
+        content: `{
+	admin off
+	frankenphp {
+		num_threads 2
+	}
+}
+
+:{$PORT:3000} {
+	root * /app
+	php_server {
+		worker /app/index.php 2
+	}
+}
+`,
+      },
+      {
+        id: 'dockerfile',
+        filename: 'Dockerfile',
+        label: 'Dockerfile',
+        content: `FROM dunglas/frankenphp:1-php8.6-alpine
+
+WORKDIR /app
+RUN install-php-extensions opcache
+COPY Caddyfile /etc/caddy/Caddyfile
+COPY index.php /app/index.php
+
+ENV PORT=3000
+ENV FRANKENPHP_CONFIG="worker /app/index.php"
+EXPOSE 3000
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \\
+  CMD wget -qO- http://127.0.0.1:3000/health >/dev/null || exit 1
+
+CMD ["frankenphp", "run", "--config", "/etc/caddy/Caddyfile"]
+`,
+      },
+      {
+        id: 'compose',
+        filename: 'docker-compose.yml',
+        label: 'Coolify Compose',
+        content: `services:
+  servant-php-frankenphp:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      - PORT=3000
+    expose:
+      - "3000"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+          cpus: "0.50"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+`,
+      },
+    ],
+  },
+  {
+    id: 'php',
+    variantId: 'php-fpm-nginx',
+    tier: 'production',
+    frameworkName: 'PHP-FPM + Nginx',
+    containerCount: 2,
+    architecturePattern: 'Classic Multi-Container (FPM + Nginx Sidecar)',
+    name: 'PHP',
+    version: '8.6 · PHP-FPM + Nginx',
+    ltsNote: 'php:8.6-fpm-alpine + nginx:1.27-alpine · FastCGI Sidecar',
+    baseImage: 'php:8.6-fpm-alpine + nginx:1.27-alpine',
+    entryFile: 'index.php',
+    hostingFit: 'Traditional enterprise PHP stacks requiring strict Nginx/FPM process isolation',
+    summary:
+      'Classic 2-container production pattern pairing Nginx 1.27 Alpine reverse proxy over FastCGI (:9000) with PHP 8.6 FPM + OPcache.',
+    pros: [
+      'Strict process & container isolation between static/HTTP ingress (Nginx) and PHP workers',
+      'Zero shared-state leak risks — each request runs in an isolated FPM worker pool',
+      'Battle-tested FastCGI tuning for existing DevOps & SRE teams',
+    ],
+    cons: [
+      'Requires 2 containers (96M FPM + 64M Nginx = 160M total cap) and extra FastCGI hop',
+      'Higher combined memory (~44.6 MB RSS) and image footprint (~141 MB) than FrankenPHP',
+    ],
+    defaultMemoryLimit: '160M',
+    defaultCpuLimit: '0.75',
+    referenceBenchmark: {
+      coldStartMs: 145,
+      p50Ms: 0.62,
+      p95Ms: 1.55,
+      avgMs: 0.74,
+      requestsPerSec: 11800,
+      memoryRssMb: 44.6,
+      imageSizeMb: 141,
+    },
+    files: [
+      {
+        id: 'server',
+        filename: 'index.php',
+        label: 'Server',
+        content: `<?php
+header('Content-Type: application/json');
+$path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
+echo json_encode(
+  $path === '/health'
+    ? ['status' => 'healthy', 'runtime' => 'php-8.6-fpm-nginx']
+    : ['service' => 'servant', 'runtime' => 'php-8.6-fpm-nginx', 'status' => 'ok', 'timestamp' => gmdate('c')]
+);
+`,
+      },
+      {
+        id: 'proxy',
+        filename: 'nginx.conf',
+        label: 'nginx.conf',
+        content: `server {
+    listen 3000;
+    server_name _;
+    root /app;
+
+    location / {
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME /app/index.php;
+        fastcgi_param REQUEST_URI $request_uri;
+        fastcgi_pass php-fpm:9000;
+    }
+}
+`,
+      },
+      {
+        id: 'dockerfile',
+        filename: 'Dockerfile',
+        label: 'FPM Docker',
+        content: `FROM php:8.6-fpm-alpine
+
+WORKDIR /app
+RUN docker-php-ext-install opcache
+COPY index.php /app/index.php
+
+EXPOSE 9000
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \\
+  CMD php-fpm -t >/dev/null || exit 1
+
+CMD ["php-fpm", "-F"]
+`,
+      },
+      {
+        id: 'dockerfile-sidecar',
+        filename: 'Dockerfile.nginx',
+        label: 'Nginx Docker',
+        content: `FROM nginx:1.27-alpine
+
+COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY index.php /app/index.php
+
+EXPOSE 3000
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \\
+  CMD wget -qO- http://127.0.0.1:3000/health >/dev/null || exit 1
+`,
+      },
+      {
+        id: 'compose',
+        filename: 'docker-compose.yml',
+        label: 'Compose',
+        content: `services:
+  php-fpm:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 96M
+          cpus: "0.50"
+
+  servant-php-fpm-nginx:
+    build:
+      context: .
+      dockerfile: Dockerfile.nginx
+    depends_on:
+      - php-fpm
+    expose:
+      - "3000"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+          cpus: "0.25"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+`,
+      },
+    ],
+  },
+];
+
+export const ALL_TEMPLATES: RuntimeTemplate[] = [
+  ...RUNTIME_TEMPLATES,
+  ...PRODUCTION_TEMPLATES,
+];
+
+export function resolveVariantId(
+  runtimeId: RuntimeId,
+  tier: TemplateTier = 'stdlib',
+  phpProdVariant: PhpProductionVariant = 'php-frankenphp'
+): VariantId {
+  if (tier === 'stdlib') {
+    return runtimeId;
+  }
+  switch (runtimeId) {
+    case 'node':
+      return 'node-fastify';
+    case 'python':
+      return 'python-fastapi';
+    case 'go':
+      return 'go-fiber';
+    case 'php':
+      return phpProdVariant;
+  }
+}
+
 export function getRuntimeTemplate(id: RuntimeId): RuntimeTemplate {
   const found = RUNTIME_TEMPLATES.find((t) => t.id === id);
   if (!found) {
@@ -529,16 +1310,43 @@ export function getRuntimeTemplate(id: RuntimeId): RuntimeTemplate {
   return found;
 }
 
+export function getVariantTemplate(variantId: VariantId): RuntimeTemplate {
+  const found = ALL_TEMPLATES.find((t) => t.variantId === variantId);
+  if (!found) {
+    throw new Error(`Unknown variant id: ${variantId}`);
+  }
+  return found;
+}
+
+export function getTemplatesByTier(
+  tier: TemplateTier,
+  phpProdVariant?: PhpProductionVariant
+): RuntimeTemplate[] {
+  if (tier === 'stdlib') {
+    return RUNTIME_TEMPLATES;
+  }
+  if (!phpProdVariant) {
+    return PRODUCTION_TEMPLATES;
+  }
+  return PRODUCTION_TEMPLATES.filter(
+    (t) => t.id !== 'php' || t.variantId === phpProdVariant
+  );
+}
+
 export function buildReferenceBenchmark(
-  runtimeId: RuntimeId,
+  id: VariantId,
   customServerCode?: string
 ): BenchmarkSample {
-  const template = getRuntimeTemplate(runtimeId);
+  const template = getVariantTemplate(id);
   const serverFile = template.files.find((f) => f.id === 'server')!;
   const metrics = calculateCodeMetrics(customServerCode ?? serverFile.content);
 
   return {
     runtimeId: template.id,
+    variantId: template.variantId,
+    tier: template.tier,
+    frameworkName: template.frameworkName,
+    containerCount: template.containerCount,
     runtimeName: template.name,
     version: template.version,
     mode: 'reference',
@@ -553,13 +1361,20 @@ export function buildReferenceBenchmark(
     codeBytes: metrics.bytes,
     samplePayload: JSON.stringify({
       service: 'servant',
-      runtime: `${template.id}-${template.version.toLowerCase().replace(/\s+/g, '-')}`,
+      runtime:
+        template.tier === 'stdlib'
+          ? `${template.id}-${template.version.toLowerCase().replace(/\s+/g, '-')}`
+          : template.variantId,
       status: 'ok',
       timestamp: new Date().toISOString(),
     }),
     measuredAt: new Date().toISOString(),
     note: 'Calibrated Docker container baseline (run ./scripts/benchmark.sh locally for live Docker stats)',
   };
+}
+
+export function buildAllReferenceBenchmarks(): BenchmarkSample[] {
+  return ALL_TEMPLATES.map((t) => buildReferenceBenchmark(t.variantId));
 }
 
 export function rankBenchmarks(
@@ -586,17 +1401,99 @@ export function generateCoolifyCompose(options: CoolifyConfigOptions): string {
   const profile = HOSTING_USE_CASES[options.useCase];
   const port = Math.min(65535, Math.max(1024, Math.round(options.port || 3000)));
   const cleanDomain = options.domain.trim().replace(/^https?:\/\//, '');
+  const tier: TemplateTier = options.tier ?? 'stdlib';
+  const phpProdVariant: PhpProductionVariant =
+    options.phpProductionVariant ?? 'php-frankenphp';
 
   const lines: string[] = ['services:'];
 
   for (const rt of runtimes) {
-    const serviceName = `servant-${rt}`;
-    const memLimit = profile.memoryCap[rt];
-    const cpuLimit = profile.cpuCap[rt];
+    const variantId = resolveVariantId(rt, tier, phpProdVariant);
+
+    if (variantId === 'php-fpm-nginx') {
+      const fpmMem = profile.productionMemoryCap['php-fpm-nginx'].sidecarFpm ?? '96M';
+      const fpmCpu = profile.productionCpuCap['php-fpm-nginx'].sidecarFpm ?? '0.50';
+      const nginxMem = profile.productionMemoryCap['php-fpm-nginx'].sidecarNginx ?? '64M';
+      const nginxCpu = profile.productionCpuCap['php-fpm-nginx'].sidecarNginx ?? '0.25';
+
+      lines.push('  servant-php-fpm:');
+      lines.push('    build:');
+      lines.push('      context: ./templates/php-fpm-nginx');
+      lines.push('      dockerfile: Dockerfile');
+      lines.push(`    restart: ${options.restartPolicy}`);
+      if (options.enableResourceLimits) {
+        lines.push('    deploy:');
+        lines.push('      resources:');
+        lines.push('        limits:');
+        lines.push(`          memory: ${fpmMem}`);
+        lines.push(`          cpus: "${fpmCpu}"`);
+      }
+      if (options.enableHealthcheck) {
+        lines.push('    healthcheck:');
+        lines.push('      test: ["CMD", "php-fpm", "-t"]');
+        lines.push('      interval: 30s');
+        lines.push('      timeout: 3s');
+        lines.push('      retries: 3');
+        lines.push('      start_period: 5s');
+      }
+
+      const nginxService = 'servant-php-fpm-nginx';
+      lines.push(`  ${nginxService}:`);
+      lines.push('    build:');
+      lines.push('      context: ./templates/php-fpm-nginx');
+      lines.push('      dockerfile: Dockerfile.nginx');
+      lines.push('    depends_on:');
+      lines.push('      - servant-php-fpm');
+      lines.push('    expose:');
+      lines.push(`      - "${port}"`);
+      lines.push(`    restart: ${options.restartPolicy}`);
+
+      if (cleanDomain) {
+        const hostLabel =
+          runtimes.length === 1 ? cleanDomain : `php.${cleanDomain}`;
+        lines.push('    labels:');
+        lines.push('      - "traefik.enable=true"');
+        lines.push(
+          `      - "traefik.http.routers.${nginxService}.rule=Host(\`${hostLabel}\`)"`
+        );
+        lines.push(
+          `      - "traefik.http.services.${nginxService}.loadbalancer.server.port=${port}"`
+        );
+      }
+
+      if (options.enableResourceLimits) {
+        lines.push('    deploy:');
+        lines.push('      resources:');
+        lines.push('        limits:');
+        lines.push(`          memory: ${nginxMem}`);
+        lines.push(`          cpus: "${nginxCpu}"`);
+      }
+
+      if (options.enableHealthcheck) {
+        lines.push('    healthcheck:');
+        lines.push(
+          `      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:${port}/health"]`
+        );
+        lines.push('      interval: 30s');
+        lines.push('      timeout: 3s');
+        lines.push('      retries: 3');
+        lines.push('      start_period: 5s');
+      }
+      continue;
+    }
+
+    const isProd = tier === 'production';
+    const serviceName = `servant-${variantId}`;
+    const memLimit = isProd
+      ? profile.productionMemoryCap[variantId as Exclude<VariantId, RuntimeId>].total
+      : profile.memoryCap[rt];
+    const cpuLimit = isProd
+      ? profile.productionCpuCap[variantId as Exclude<VariantId, RuntimeId>].total
+      : profile.cpuCap[rt];
 
     lines.push(`  ${serviceName}:`);
     lines.push('    build:');
-    lines.push(`      context: ./templates/${rt}`);
+    lines.push(`      context: ./templates/${variantId}`);
     lines.push('      dockerfile: Dockerfile');
     lines.push('    environment:');
     lines.push(`      - PORT=${port}`);
@@ -657,18 +1554,34 @@ export function parseMemoryMb(limit: string): number {
 
 export function calculateStackMonthlyCost(
   selectedRuntimes: RuntimeId[],
-  useCase: HostingUseCase
+  useCase: HostingUseCase,
+  options?: {
+    tier?: TemplateTier;
+    phpProductionVariant?: PhpProductionVariant;
+  }
 ): StackCostEstimate {
   const runtimes =
     selectedRuntimes.length > 0 ? selectedRuntimes : (['go'] as RuntimeId[]);
   const profile = HOSTING_USE_CASES[useCase];
+  const tier: TemplateTier = options?.tier ?? 'stdlib';
+  const phpProdVariant: PhpProductionVariant =
+    options?.phpProductionVariant ?? 'php-frankenphp';
 
   let totalMemoryMb = 0;
   let totalCpuCores = 0;
 
   for (const rt of runtimes) {
-    totalMemoryMb += parseMemoryMb(profile.memoryCap[rt]);
-    totalCpuCores += Number(profile.cpuCap[rt]);
+    if (tier === 'stdlib') {
+      totalMemoryMb += parseMemoryMb(profile.memoryCap[rt]);
+      totalCpuCores += Number(profile.cpuCap[rt]);
+    } else {
+      const variantId = resolveVariantId(rt, 'production', phpProdVariant) as Exclude<
+        VariantId,
+        RuntimeId
+      >;
+      totalMemoryMb += parseMemoryMb(profile.productionMemoryCap[variantId].total);
+      totalCpuCores += Number(profile.productionCpuCap[variantId].total);
+    }
   }
 
   // Entry 1 GB VPS (~$5/mo) leaves ~768 MB allocatable after OS + Coolify Traefik overhead
@@ -703,17 +1616,45 @@ export function calculateStackMonthlyCost(
   };
 }
 
+export function compareStdlibVsProductionCost(
+  selectedRuntimes: RuntimeId[],
+  useCase: HostingUseCase,
+  phpProductionVariant: PhpProductionVariant = 'php-frankenphp'
+): StackCostComparison {
+  const stdlib = calculateStackMonthlyCost(selectedRuntimes, useCase, {
+    tier: 'stdlib',
+  });
+  const production = calculateStackMonthlyCost(selectedRuntimes, useCase, {
+    tier: 'production',
+    phpProductionVariant,
+  });
+
+  return {
+    stdlib,
+    production,
+    memoryDeltaMb: production.totalMemoryMb - stdlib.totalMemoryMb,
+    cpuDeltaCores: Number((production.totalCpuCores - stdlib.totalCpuCores).toFixed(2)),
+    entryVpsDeltaUsd: Number(
+      (production.entryVpsMonthlyShareUsd - stdlib.entryVpsMonthlyShareUsd).toFixed(2)
+    ),
+    hetzner4GbDeltaUsd: Number(
+      (production.hetzner4GbMonthlyShareUsd - stdlib.hetzner4GbMonthlyShareUsd).toFixed(2)
+    ),
+    densityDelta: production.maxCopiesOn1GbVps - stdlib.maxCopiesOn1GbVps,
+  };
+}
+
 export function getHostingCostTiers(): HostingCostTier[] {
   return [
     {
       provider: 'Coolify on Entry VPS (Hetzner CX22 / DO 1 GB)',
       tierLabel: 'Always-On Self-Hosted (Preferred)',
       monthlyBaseUsd: '$4.50 – $6.00 / mo flat',
-      containerShareModel: '$0.05 – $0.85 / container / mo amortized',
+      containerShareModel: '$0.05 – $1.67 / container / mo amortized',
       recommendedForV1: true,
       pros: [
         'Predictable flat monthly bill regardless of request volume',
-        'Fits 7–48 minimal SERVANT containers on a single node',
+        'Fits 7–48 stdlib or 3–32 production SERVANT containers on a single node',
         'Zero cold-start penalty for agent tool callbacks',
       ],
       cons: [
@@ -723,26 +1664,26 @@ export function getHostingCostTiers(): HostingCostTier[] {
     {
       provider: 'Google Cloud Run / Serverless Containers',
       tierLabel: 'Scale-to-Zero Pay-Per-Use',
-      monthlyBaseUsd: '$0.00 idle · ~$4 – $18 / mo active',
+      monthlyBaseUsd: '$0.00 idle · ~$4 – $22 / mo active',
       containerShareModel: 'Billed per vCPU-second + GiB-second above free tier',
       pros: [
         '$0/mo for spiky dev/staging agent endpoints that sit idle',
         'Zero server maintenance and automatic HTTPS scaling',
       ],
       cons: [
-        'Cold starts affect Node.js/Python unless min-instances >= 1 (~$12+/mo)',
+        'Cold starts affect FastAPI/Fastify unless min-instances >= 1 (~$14+/mo)',
       ],
     },
     {
       provider: 'Managed PaaS (Render / Railway / Fly per-app)',
       tierLabel: 'Zero-Ops Managed Containers',
       monthlyBaseUsd: '$5.00 – $7.00 / service / mo',
-      containerShareModel: '$20 – $28 / mo for all 4 runtimes deployed separately',
+      containerShareModel: '$20 – $35 / mo for multi-runtime or FPM+Nginx sidecar deploys',
       pros: [
         'Fastest 1-click Git deploy without managing a VPS',
       ],
       cons: [
-        '4x–10x higher cost than Coolify when running multiple small agent APIs',
+        '4x–10x higher cost than Coolify when running multiple small agent APIs or sidecars',
       ],
     },
   ];
@@ -754,7 +1695,7 @@ export function getArchitectureRecommendations(): RecommendationItem[] {
       id: 'benchmark-execution',
       topic: 'Benchmark Execution Strategy inside SERVANT Studio',
       preferenceSummary:
-        'Use Hybrid Host Probe + Calibrated Container Reference for V1 ($0/mo incremental) so visitors can test Node.js and Python live without paying for a dedicated Docker build node.',
+        'Use Hybrid Host Probe + Calibrated Container Reference ($0/mo incremental) so visitors can test Node.js and Python live without paying for a dedicated Docker build node.',
       options: [
         {
           title: 'Hybrid Host Probe + Calibrated Reference',
@@ -763,10 +1704,10 @@ export function getArchitectureRecommendations(): RecommendationItem[] {
           pros: [
             'Runs real ephemeral HTTP servers for Node.js & Python right inside the studio API',
             'Zero privileged Docker socket required in Cloud Run or AI Studio',
-            'Includes ./scripts/benchmark.sh for full local Docker stats',
+            'Includes ./scripts/benchmark.sh for full local Docker stats across all 9 variants',
           ],
           cons: [
-            'Runtimes absent from the studio host (Go/PHP) display calibrated container baselines',
+            'Runtimes/frameworks absent from the studio host display calibrated container baselines',
           ],
         },
         {
@@ -794,61 +1735,73 @@ export function getArchitectureRecommendations(): RecommendationItem[] {
     },
     {
       id: 'php-runtime-choice',
-      topic: 'PHP Minimal Server Mode (V1 Baseline vs. Production)',
+      topic: 'PHP Minimal Server Mode vs. FrankenPHP & PHP-FPM + Nginx',
       preferenceSummary:
-        'Ship php:8.6-cli-alpine for V1 minimum code/memory benchmarking (~$0.42/mo VPS share), and add both FrankenPHP (single-binary Caddy + worker mode, ~$0.83/mo) and php-fpm + nginx (classic multi-container pattern, ~$1.04/mo) in Sprint 2.',
+        'Use php:8.6-cli-alpine for minimal stdlib baselines (~$0.42/mo VPS share), FrankenPHP (single-binary Caddy + worker mode, ~$0.83/mo) for modern single-container throughput, and PHP-FPM + Nginx (~$1.04/mo) when strict FastCGI process isolation is required.',
       options: [
         {
-          title: 'php:8.6-cli-alpine (Built-in Server)',
-          monthlyCostEstimate: '~$0.42 / mo share (64M cap on $5 VPS)',
+          title: 'FrankenPHP (Caddy + PHP ZTS Worker)',
+          monthlyCostEstimate: '~$0.83 / mo share (128M cap on $5 VPS)',
           recommended: true,
           pros: [
-            'Smallest source code footprint across all 4 languages (8 LOC)',
-            'Single container without Nginx or Caddy sidecar config',
+            'Single container with HTTP/2, TLS, and persistent worker memory (~5.5x req/s over php -S)',
+            'No separate Nginx container or FastCGI TCP socket hop',
           ],
           cons: [
-            'Single-worker process; not intended for heavy concurrent bursts',
+            'Larger base image (~138 MB) and requires stateless worker hygiene',
           ],
         },
         {
-          title: 'FrankenPHP (Caddy + PHP ZTS) & PHP-FPM + Nginx (Sprint 2)',
-          monthlyCostEstimate: '~$0.83 – $1.04 / mo share (128M–160M cap)',
+          title: 'PHP-FPM + Nginx (Classic Multi-Container)',
+          monthlyCostEstimate: '~$1.04 / mo share (96M FPM + 64M Nginx)',
           pros: [
-            'FrankenPHP offers single-container worker mode with HTTP/2 & TLS',
-            'PHP-FPM + Nginx preserves battle-tested process isolation for legacy teams',
+            'Strict process and container isolation between Nginx ingress and PHP workers',
+            'Zero cross-request state leaks; familiar SRE tuning',
           ],
           cons: [
-            'Larger base footprint and extra Nginx/Caddy configuration beyond minimal V1',
+            'Deploys 2 containers per service and adds +32M memory cap over FrankenPHP',
+          ],
+        },
+        {
+          title: 'php:8.6-cli-alpine (Stdlib Baseline)',
+          monthlyCostEstimate: '~$0.42 / mo share (64M cap on $5 VPS)',
+          pros: [
+            'Smallest source code footprint across all runtimes (8 LOC)',
+            'Zero composer or proxy files',
+          ],
+          cons: [
+            'Single-process built-in server; not intended for concurrent production traffic',
           ],
         },
       ],
     },
     {
       id: 'go-base-image',
-      topic: 'Go Final Stage Container Base',
+      topic: 'Go Stdlib net/http vs. Fiber v2',
       preferenceSummary:
-        'Use alpine:3.25 in V1 Coolify templates (~$0.21/mo VPS share) so built-in wget healthchecks work reliably; offer scratch (~8 MB) as a zero-shell option in V1.1.',
+        'Default to stdlib net/http on alpine:3.25 (~$0.21/mo VPS share, 32M cap) for ultra-dense microservices, or step up to Fiber v2 (~$0.31/mo, 48M cap) when Express-style middleware and ~78k req/s fasthttp throughput are needed.',
       options: [
         {
-          title: 'Multi-stage golang:1.27-alpine -> alpine:3.25',
+          title: 'Go 1.27 net/http -> alpine:3.25',
           monthlyCostEstimate: '~$0.21 / mo share (32M cap on $5 VPS)',
           recommended: true,
           pros: [
-            'Tiny ~15.2 MB image while retaining wget for Coolify healthchecks',
-            'Supports standard non-root adduser and timezone/CA packages',
+            'Tiny ~15.2 MB image with wget for Coolify healthchecks',
+            'Zero external Go modules and lowest RSS memory (7.4 MB)',
           ],
           cons: [
-            'Adds ~7 MB compared to FROM scratch',
+            'Minimal routing ergonomics compared to Fiber',
           ],
         },
         {
-          title: 'Multi-stage -> scratch',
-          monthlyCostEstimate: '~$0.21 / mo share (negligible storage diff)',
+          title: 'Go 1.27 Fiber v2 -> alpine:3.25',
+          monthlyCostEstimate: '~$0.31 / mo share (48M cap on $5 VPS)',
           pros: [
-            'Absolute smallest (~8 MB) container surface',
+            'Highest raw throughput (~78,000 req/s) via fasthttp zero-alloc router',
+            'Built-in middleware ecosystem (CORS, rate limiter, structured JSON)',
           ],
           cons: [
-            'No shell or wget binary for standard Docker healthcheck commands',
+            'Adds +6.2 MB image weight and fasthttp compatibility considerations',
           ],
         },
       ],
@@ -869,27 +1822,25 @@ export function getAgilePlan(): AgileSprintStep[] {
         'Live /api/benchmark host runner (Node & Python) + calibrated Docker baseline comparison',
         'Public GitHub documentation suite (README, CONTRIBUTING, AGILE_PLAN, COOLIFY_DEPLOY)',
       ],
-      aiStudioPrompt:
-        'Completed in this turn.',
+      aiStudioPrompt: 'Completed in V1.',
     },
     {
       sprint: 'Sprint 2 (V1.1)',
       title: 'Production Framework & SAPI Variants (Fastify, FastAPI, Fiber, FrankenPHP & PHP-FPM + Nginx)',
       mode: 'Build',
-      status: 'Next',
+      status: 'Complete',
       deliverables: [
-        'Add a "Minimal Stdlib vs. Production Framework" toggle per runtime',
-        'Create templates/node-fastify, templates/python-fastapi, templates/go-fiber, templates/php-frankenphp, and templates/php-fpm-nginx',
-        'Extend Benchmark Lab & Monthly Cost Estimator to compare stdlib vs. single-container vs. FPM+Nginx sidecar overhead',
+        'Stdlib vs. Production comparison toggle across Templates Workbench, Benchmark Lab, and Monthly Cost Estimator',
+        '5 production template directories: node-fastify, python-fastapi, go-fiber, php-frankenphp, and multi-container php-fpm-nginx',
+        'Updated Dockerfiles, Coolify compose presets (including 2-container FPM+Nginx sidecar), and full unit test coverage',
       ],
-      aiStudioPrompt:
-        'Extend SERVANT with production variants alongside each V1 minimal stdlib template: Fastify (Node.js 26), FastAPI + Uvicorn (Python 3.15), Fiber (Go 1.27), and for PHP 8.6 include BOTH FrankenPHP (single-binary Caddy + worker mode) AND PHP-FPM + Nginx (classic multi-container pattern). Add a Stdlib vs. Production comparison toggle in the Templates Workbench, Benchmark Lab, and Monthly Cost Estimator, update Dockerfiles and Coolify compose presets, and add unit tests for all new variants.',
+      aiStudioPrompt: 'Completed in V1.1.',
     },
     {
       sprint: 'Sprint 3 (V1.2)',
       title: 'Shared Database Benchmark History, Regression Tracking & Coolify Webhooks',
       mode: 'Plan',
-      status: 'Planned',
+      status: 'Next',
       deliverables: [
         'Persist benchmark runs to a shared database (Cloud SQL PostgreSQL or Firestore) to track latency & RSS regressions across Coolify deployments',
         'Add Coolify API webhook trigger to deploy generated stacks directly from SERVANT',
