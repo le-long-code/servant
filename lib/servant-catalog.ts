@@ -4,10 +4,12 @@ import type {
   BenchmarkSample,
   CodeMetrics,
   CoolifyConfigOptions,
+  HostingCostTier,
   HostingUseCase,
   RecommendationItem,
   RuntimeId,
   RuntimeTemplate,
+  StackCostEstimate,
 } from './servant-types';
 
 export function calculateCodeMetrics(source: string): CodeMetrics {
@@ -646,16 +648,117 @@ export function generateCoolifyCompose(options: CoolifyConfigOptions): string {
   return `${lines.join('\n')}\n`;
 }
 
+export function parseMemoryMb(limit: string): number {
+  const match = limit.trim().match(/^(\d+(?:\.\d+)?)([MG])$/i);
+  if (!match) return 64;
+  const val = Number(match[1]);
+  return match[2].toUpperCase() === 'G' ? val * 1024 : val;
+}
+
+export function calculateStackMonthlyCost(
+  selectedRuntimes: RuntimeId[],
+  useCase: HostingUseCase
+): StackCostEstimate {
+  const runtimes =
+    selectedRuntimes.length > 0 ? selectedRuntimes : (['go'] as RuntimeId[]);
+  const profile = HOSTING_USE_CASES[useCase];
+
+  let totalMemoryMb = 0;
+  let totalCpuCores = 0;
+
+  for (const rt of runtimes) {
+    totalMemoryMb += parseMemoryMb(profile.memoryCap[rt]);
+    totalCpuCores += Number(profile.cpuCap[rt]);
+  }
+
+  // Entry 1 GB VPS (~$5/mo) leaves ~768 MB allocatable after OS + Coolify Traefik overhead
+  const entryAllocatableMb = 768;
+  // 4 GB Hetzner CX22 (~$4.50/mo) leaves ~3584 MB allocatable
+  const hetznerAllocatableMb = 3584;
+
+  const entryVpsMonthlyShareUsd = Number(
+    ((totalMemoryMb / entryAllocatableMb) * 5.0).toFixed(2)
+  );
+  const hetzner4GbMonthlyShareUsd = Number(
+    ((totalMemoryMb / hetznerAllocatableMb) * 4.5).toFixed(2)
+  );
+  const maxCopiesOn1GbVps = Math.max(
+    1,
+    Math.floor(entryAllocatableMb / Math.max(1, totalMemoryMb))
+  );
+
+  // Cloud Run active sample: ~100k requests/day (~10% active vCPU-sec equivalent on 128-512MiB floor)
+  const cloudRunActiveSampleUsd = Number(
+    (runtimes.length * 3.8 + totalMemoryMb * 0.012).toFixed(2)
+  );
+
+  return {
+    totalMemoryMb,
+    totalCpuCores: Number(totalCpuCores.toFixed(2)),
+    entryVpsMonthlyShareUsd,
+    hetzner4GbMonthlyShareUsd,
+    maxCopiesOn1GbVps,
+    cloudRunIdleUsd: 0,
+    cloudRunActiveSampleUsd,
+  };
+}
+
+export function getHostingCostTiers(): HostingCostTier[] {
+  return [
+    {
+      provider: 'Coolify on Entry VPS (Hetzner CX22 / DO 1 GB)',
+      tierLabel: 'Always-On Self-Hosted (Preferred)',
+      monthlyBaseUsd: '$4.50 – $6.00 / mo flat',
+      containerShareModel: '$0.05 – $0.85 / container / mo amortized',
+      recommendedForV1: true,
+      pros: [
+        'Predictable flat monthly bill regardless of request volume',
+        'Fits 7–48 minimal SERVANT containers on a single node',
+        'Zero cold-start penalty for agent tool callbacks',
+      ],
+      cons: [
+        'Requires basic VPS provisioning and OS security updates',
+      ],
+    },
+    {
+      provider: 'Google Cloud Run / Serverless Containers',
+      tierLabel: 'Scale-to-Zero Pay-Per-Use',
+      monthlyBaseUsd: '$0.00 idle · ~$4 – $18 / mo active',
+      containerShareModel: 'Billed per vCPU-second + GiB-second above free tier',
+      pros: [
+        '$0/mo for spiky dev/staging agent endpoints that sit idle',
+        'Zero server maintenance and automatic HTTPS scaling',
+      ],
+      cons: [
+        'Cold starts affect Node.js/Python unless min-instances >= 1 (~$12+/mo)',
+      ],
+    },
+    {
+      provider: 'Managed PaaS (Render / Railway / Fly per-app)',
+      tierLabel: 'Zero-Ops Managed Containers',
+      monthlyBaseUsd: '$5.00 – $7.00 / service / mo',
+      containerShareModel: '$20 – $28 / mo for all 4 runtimes deployed separately',
+      pros: [
+        'Fastest 1-click Git deploy without managing a VPS',
+      ],
+      cons: [
+        '4x–10x higher cost than Coolify when running multiple small agent APIs',
+      ],
+    },
+  ];
+}
+
 export function getArchitectureRecommendations(): RecommendationItem[] {
   return [
     {
       id: 'benchmark-execution',
       topic: 'Benchmark Execution Strategy inside SERVANT Studio',
       preferenceSummary:
-        'Use Hybrid Host Probe + Calibrated Container Reference for V1 so visitors can test Node.js and Python live in AI Studio or Coolify without needing privileged Docker-in-Docker.',
+        'Use Hybrid Host Probe + Calibrated Container Reference for V1 ($0/mo incremental) so visitors can test Node.js and Python live without paying for a dedicated Docker build node.',
       options: [
         {
           title: 'Hybrid Host Probe + Calibrated Reference',
+          monthlyCostEstimate: '$0.00 / mo incremental',
           recommended: true,
           pros: [
             'Runs real ephemeral HTTP servers for Node.js & Python right inside the studio API',
@@ -668,21 +771,23 @@ export function getArchitectureRecommendations(): RecommendationItem[] {
         },
         {
           title: 'Privileged Docker-in-Docker (DinD)',
+          monthlyCostEstimate: '$12.00 – $24.00 / mo (2–4 GB VM)',
           pros: [
             'Builds real container images inside the web dashboard',
           ],
           cons: [
             'Blocked in Cloud Run and sandboxed PaaS hosts',
-            'High security exposure if exposed publicly',
+            'High security exposure and requires larger VM RAM',
           ],
         },
         {
           title: 'Remote Coolify Build Worker Webhook',
+          monthlyCostEstimate: '$4.50 – $10.00 / mo (dedicated VPS)',
           pros: [
             'Offloads real Docker builds to a dedicated VPS',
           ],
           cons: [
-            'Requires provisioning external VPS credentials before first run',
+            'Requires provisioning external VPS credentials and paying for a second node',
           ],
         },
       ],
@@ -691,10 +796,11 @@ export function getArchitectureRecommendations(): RecommendationItem[] {
       id: 'php-runtime-choice',
       topic: 'PHP Minimal Server Mode (V1 Baseline vs. Production)',
       preferenceSummary:
-        'Ship php:8.6-cli-alpine for V1 minimum code/memory benchmarking (8 LOC), and add a FrankenPHP / Caddy variant in Sprint 2 for multi-worker concurrency.',
+        'Ship php:8.6-cli-alpine for V1 minimum code/memory benchmarking (~$0.42/mo VPS share), and add both FrankenPHP (single-binary Caddy + worker mode, ~$0.83/mo) and php-fpm + nginx (classic multi-container pattern, ~$1.04/mo) in Sprint 2.',
       options: [
         {
           title: 'php:8.6-cli-alpine (Built-in Server)',
+          monthlyCostEstimate: '~$0.42 / mo share (64M cap on $5 VPS)',
           recommended: true,
           pros: [
             'Smallest source code footprint across all 4 languages (8 LOC)',
@@ -705,12 +811,14 @@ export function getArchitectureRecommendations(): RecommendationItem[] {
           ],
         },
         {
-          title: 'FrankenPHP (Caddy + PHP ZTS)',
+          title: 'FrankenPHP (Caddy + PHP ZTS) & PHP-FPM + Nginx (Sprint 2)',
+          monthlyCostEstimate: '~$0.83 – $1.04 / mo share (128M–160M cap)',
           pros: [
-            'Production worker mode with automatic HTTP/2 & TLS',
+            'FrankenPHP offers single-container worker mode with HTTP/2 & TLS',
+            'PHP-FPM + Nginx preserves battle-tested process isolation for legacy teams',
           ],
           cons: [
-            'Larger base footprint and worker configuration beyond minimal V1',
+            'Larger base footprint and extra Nginx/Caddy configuration beyond minimal V1',
           ],
         },
       ],
@@ -719,10 +827,11 @@ export function getArchitectureRecommendations(): RecommendationItem[] {
       id: 'go-base-image',
       topic: 'Go Final Stage Container Base',
       preferenceSummary:
-        'Use alpine:3.25 in V1 Coolify templates so built-in wget healthchecks work reliably; offer scratch (~8 MB) as a zero-shell option in V1.1.',
+        'Use alpine:3.25 in V1 Coolify templates (~$0.21/mo VPS share) so built-in wget healthchecks work reliably; offer scratch (~8 MB) as a zero-shell option in V1.1.',
       options: [
         {
           title: 'Multi-stage golang:1.27-alpine -> alpine:3.25',
+          monthlyCostEstimate: '~$0.21 / mo share (32M cap on $5 VPS)',
           recommended: true,
           pros: [
             'Tiny ~15.2 MB image while retaining wget for Coolify healthchecks',
@@ -734,6 +843,7 @@ export function getArchitectureRecommendations(): RecommendationItem[] {
         },
         {
           title: 'Multi-stage -> scratch',
+          monthlyCostEstimate: '~$0.21 / mo share (negligible storage diff)',
           pros: [
             'Absolute smallest (~8 MB) container surface',
           ],
@@ -764,29 +874,29 @@ export function getAgilePlan(): AgileSprintStep[] {
     },
     {
       sprint: 'Sprint 2 (V1.1)',
-      title: 'Production Framework Variants (Fastify, FastAPI, Fiber, FrankenPHP)',
+      title: 'Production Framework & SAPI Variants (Fastify, FastAPI, Fiber, FrankenPHP & PHP-FPM + Nginx)',
       mode: 'Build',
       status: 'Next',
       deliverables: [
         'Add a "Minimal Stdlib vs. Production Framework" toggle per runtime',
-        'Create templates/node-fastify, templates/python-fastapi, templates/go-fiber, templates/php-frankenphp',
-        'Extend Benchmark Lab to compare stdlib vs framework memory & code delta',
+        'Create templates/node-fastify, templates/python-fastapi, templates/go-fiber, templates/php-frankenphp, and templates/php-fpm-nginx',
+        'Extend Benchmark Lab & Monthly Cost Estimator to compare stdlib vs. single-container vs. FPM+Nginx sidecar overhead',
       ],
       aiStudioPrompt:
-        'Extend SERVANT with a "Production Framework" variant alongside each V1 minimal stdlib template: Fastify (Node.js 26), FastAPI + Uvicorn (Python 3.15), Fiber (Go 1.27), and FrankenPHP (PHP 8.6). Add side-by-side stdlib vs. framework comparison in the Templates Workbench and Benchmark Lab, update Dockerfiles and Coolify compose presets, and add unit tests for the new variants.',
+        'Extend SERVANT with production variants alongside each V1 minimal stdlib template: Fastify (Node.js 26), FastAPI + Uvicorn (Python 3.15), Fiber (Go 1.27), and for PHP 8.6 include BOTH FrankenPHP (single-binary Caddy + worker mode) AND PHP-FPM + Nginx (classic multi-container pattern). Add a Stdlib vs. Production comparison toggle in the Templates Workbench, Benchmark Lab, and Monthly Cost Estimator, update Dockerfiles and Coolify compose presets, and add unit tests for all new variants.',
     },
     {
       sprint: 'Sprint 3 (V1.2)',
-      title: 'Persistent Benchmark History & Coolify Webhook Integration',
+      title: 'Shared Database Benchmark History, Regression Tracking & Coolify Webhooks',
       mode: 'Plan',
       status: 'Planned',
       deliverables: [
-        'Persist benchmark runs across devices using Firestore or Cloud SQL',
+        'Persist benchmark runs to a shared database (Cloud SQL PostgreSQL or Firestore) to track latency & RSS regressions across Coolify deployments',
         'Add Coolify API webhook trigger to deploy generated stacks directly from SERVANT',
         'Exportable Markdown benchmark report cards for GitHub PRs',
       ],
       aiStudioPrompt:
-        'Plan and design Sprint 3 for SERVANT: add persistent benchmark run history across teams, a Markdown benchmark badge/report exporter for GitHub READMEs, and an optional Coolify webhook deployment trigger. Ask clarifying questions on database choice (Firestore vs Cloud SQL) and authentication requirements before building.',
+        'Plan Sprint 3 for SERVANT: implement shared database persistence for benchmark run history so our team can track latency, memory RSS, and code-size regressions across Coolify deployments, add a Markdown benchmark report exporter for GitHub PRs, and wire an optional Coolify deployment webhook. Propose schema/collections and ask us to confirm between Cloud SQL (PostgreSQL) and Firestore before building.',
     },
     {
       sprint: 'Sprint 4 (V2.0)',

@@ -3,6 +3,7 @@
 import React, { useMemo, useState } from 'react';
 import { Check, Copy, Download } from 'lucide-react';
 import {
+  calculateStackMonthlyCost,
   generateCoolifyCompose,
   HOSTING_USE_CASES,
   RUNTIME_TEMPLATES,
@@ -27,6 +28,11 @@ export default function CoolifyView({
   const composeYaml = useMemo(
     () => generateCoolifyCompose(options),
     [options]
+  );
+
+  const costEstimate = useMemo(
+    () => calculateStackMonthlyCost(options.selectedRuntimes, options.useCase),
+    [options.selectedRuntimes, options.useCase]
   );
 
   const toggleRuntime = (id: RuntimeId) => {
@@ -262,6 +268,43 @@ export default function CoolifyView({
             <pre className="bg-slate-900 text-slate-100 font-mono text-xs sm:text-sm leading-relaxed p-4 overflow-x-auto max-h-[520px]">
               <code>{composeYaml}</code>
             </pre>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
+            <div className="flex items-baseline justify-between gap-2">
+              <h2 className="text-sm font-semibold text-slate-900">
+                Estimated Monthly Hosting Cost
+              </h2>
+              <span className="font-mono text-xs text-slate-500 tabular-nums">
+                {costEstimate.totalMemoryMb} MB RAM · {costEstimate.totalCpuCores} CPU
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 border-t border-slate-100 pt-4 text-xs">
+              <div>
+                <div className="text-slate-500">Coolify 1 GB VPS ($5/mo)</div>
+                <div className="font-mono text-sm font-semibold text-slate-900 mt-0.5 tabular-nums">
+                  ${costEstimate.entryVpsMonthlyShareUsd.toFixed(2)} / mo share
+                </div>
+                <div className="text-slate-500 mt-0.5 font-mono tabular-nums">
+                  Fits {costEstimate.maxCopiesOn1GbVps}x stacks/node
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-500">Hetzner 4 GB CX22 ($4.50/mo)</div>
+                <div className="font-mono text-sm font-semibold text-slate-900 mt-0.5 tabular-nums">
+                  ${costEstimate.hetzner4GbMonthlyShareUsd.toFixed(2)} / mo share
+                </div>
+                <div className="text-slate-500 mt-0.5">Flat always-on node</div>
+              </div>
+              <div>
+                <div className="text-slate-500">Serverless (Cloud Run)</div>
+                <div className="font-mono text-sm font-semibold text-slate-900 mt-0.5 tabular-nums">
+                  $0 idle · ~${costEstimate.cloudRunActiveSampleUsd.toFixed(2)}/mo
+                </div>
+                <div className="text-slate-500 mt-0.5">Est. active pay-per-use</div>
+              </div>
+            </div>
           </div>
 
           <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-2.5">

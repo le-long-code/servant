@@ -3,8 +3,12 @@
 import React, { useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import {
+  calculateStackMonthlyCost,
   getAgilePlan,
   getArchitectureRecommendations,
+  getHostingCostTiers,
+  HOSTING_USE_CASES,
+  RUNTIME_TEMPLATES,
 } from '@/lib/servant-catalog';
 
 interface RepoDocItem {
@@ -24,6 +28,7 @@ export default function DocsPlanView() {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const recommendations = getArchitectureRecommendations();
+  const hostingTiers = getHostingCostTiers();
   const agileSteps = getAgilePlan();
 
   const handleTabChange = async (tab: DocsTab) => {
@@ -141,15 +146,20 @@ export default function DocsPlanView() {
                         : 'border-slate-200'
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <h3 className="text-sm font-semibold text-slate-900">
-                        {opt.title}
-                      </h3>
-                      {opt.recommended && (
-                        <span className="text-xs font-semibold text-blue-700 whitespace-nowrap shrink-0">
-                          Recommended
-                        </span>
-                      )}
+                    <div className="space-y-1">
+                      <div className="flex items-start justify-between gap-2">
+                        <h3 className="text-sm font-semibold text-slate-900">
+                          {opt.title}
+                        </h3>
+                        {opt.recommended && (
+                          <span className="text-xs font-semibold text-blue-700 whitespace-nowrap shrink-0">
+                            Recommended
+                          </span>
+                        )}
+                      </div>
+                      <div className="font-mono text-xs text-slate-600 tabular-nums">
+                        Est. Cost: {opt.monthlyCostEstimate}
+                      </div>
                     </div>
 
                     <div className="space-y-2.5 text-xs border-t border-slate-100 pt-3">
@@ -175,6 +185,115 @@ export default function DocsPlanView() {
               </div>
             </div>
           ))}
+
+          <div className="border-t border-slate-200 pt-8 space-y-5">
+            <div className="space-y-1.5 max-w-3xl">
+              <h2 className="text-lg font-semibold text-slate-900">
+                04. Monthly Hosting Cost Estimation by Platform Tier
+              </h2>
+              <p className="text-sm text-slate-700 leading-relaxed">
+                <strong className="font-semibold text-slate-900">Preference:</strong>{' '}
+                Deploy SERVANT containers on Coolify with a flat $4.50–$6.00/mo VPS so always-on agent endpoints cost ~$0.17–$0.83/mo per container without serverless cold starts or per-service PaaS markups.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {hostingTiers.map((tier) => (
+                <div
+                  key={tier.provider}
+                  className={`rounded-xl border p-5 space-y-3 bg-white ${
+                    tier.recommendedForV1
+                      ? 'border-blue-600 ring-1 ring-blue-600'
+                      : 'border-slate-200'
+                  }`}
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-start justify-between gap-2">
+                      <h3 className="text-sm font-semibold text-slate-900">
+                        {tier.provider}
+                      </h3>
+                      {tier.recommendedForV1 && (
+                        <span className="text-xs font-semibold text-blue-700 whitespace-nowrap shrink-0">
+                          Recommended
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs text-slate-500">{tier.tierLabel}</div>
+                    <div className="font-mono text-xs font-semibold text-slate-900 tabular-nums pt-1">
+                      {tier.monthlyBaseUsd}
+                    </div>
+                    <div className="font-mono text-[11px] text-slate-500 tabular-nums">
+                      {tier.containerShareModel}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2.5 text-xs border-t border-slate-100 pt-3">
+                    <div>
+                      <div className="font-semibold text-emerald-700 mb-1">Pros</div>
+                      <ul className="space-y-1 text-slate-600 list-disc pl-4">
+                        {tier.pros.map((p) => (
+                          <li key={p}>{p}</li>
+                        ))}
+                      </ul>
+                    </div>
+                    <div>
+                      <div className="font-semibold text-amber-700 mb-1">Cons</div>
+                      <ul className="space-y-1 text-slate-600 list-disc pl-4">
+                        {tier.cons.map((c) => (
+                          <li key={c}>{c}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+              <div className="border-b border-slate-200 px-5 py-3 bg-slate-50/70">
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Per-Runtime Monthly Cost Share (Balanced Agent Worker Caps)
+                </h3>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-xs font-semibold text-slate-600">
+                      <th className="py-2.5 px-5">Runtime</th>
+                      <th className="py-2.5 px-4 text-right">Memory Cap</th>
+                      <th className="py-2.5 px-4 text-right">Density (1 GB VPS)</th>
+                      <th className="py-2.5 px-4 text-right">Entry $5/mo VPS Share</th>
+                      <th className="py-2.5 px-5 text-right">4 GB Hetzner Share</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-xs">
+                    {RUNTIME_TEMPLATES.map((rt) => {
+                      const est = calculateStackMonthlyCost([rt.id], 'balanced-api');
+                      return (
+                        <tr key={rt.id} className="h-10">
+                          <td className="py-2 px-5 font-medium text-slate-900">
+                            {rt.name} {rt.version}
+                          </td>
+                          <td className="py-2 px-4 text-right font-mono tabular-nums text-slate-700">
+                            {HOSTING_USE_CASES['balanced-api'].memoryCap[rt.id]}
+                          </td>
+                          <td className="py-2 px-4 text-right font-mono tabular-nums text-slate-700">
+                            {est.maxCopiesOn1GbVps} containers
+                          </td>
+                          <td className="py-2 px-4 text-right font-mono tabular-nums font-semibold text-slate-900">
+                            ${est.entryVpsMonthlyShareUsd.toFixed(2)} / mo
+                          </td>
+                          <td className="py-2 px-5 text-right font-mono tabular-nums text-slate-700">
+                            ${est.hetzner4GbMonthlyShareUsd.toFixed(2)} / mo
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
         </section>
       )}
 

@@ -7,8 +7,8 @@ SERVANT is structured into focused, single-conversation sprints designed for **G
 | Sprint | Focus | Mode | Status |
 | :--- | :--- | :--- | :--- |
 | **Sprint 1 (V1)** | 4 LTS minimal JSON servers, Coolify compose generator, live Node/Python host benchmarker, GitHub docs | Build (Ultra) | Complete |
-| **Sprint 2 (V1.1)** | Production server variants (Fastify / FastAPI / Fiber / FrankenPHP) + side-by-side framework vs stdlib overhead benchmarks | Build | Planned |
-| **Sprint 3 (V1.2)** | Persistent benchmark history (Firestore or Cloud SQL), shareable benchmark snapshots, and Coolify webhook trigger integration | Build | Planned |
+| **Sprint 2 (V1.1)** | Production variants (Fastify / FastAPI / Fiber / FrankenPHP & PHP-FPM + Nginx) + framework & sidecar overhead benchmarks | Build | Next |
+| **Sprint 3 (V1.2)** | Shared database benchmark history (Cloud SQL or Firestore) for Coolify regression tracking + PR Markdown reports + Coolify webhooks | Plan | Planned |
 | **Sprint 4 (V2.0)** | Agent-native CLI & MCP server endpoint so autonomous coding agents can request and verify templates programmatically | Build | Planned |
 | **Sprint 5 (V2.1)** | Multi-region container probe runner + GitHub repository ZIP/PR exporter | Build | Planned |
 

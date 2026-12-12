@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import {
   buildReferenceBenchmark,
   calculateCodeMetrics,
+  calculateStackMonthlyCost,
   generateCoolifyCompose,
   getAgilePlan,
   getArchitectureRecommendations,
+  getHostingCostTiers,
   getRuntimeTemplate,
   rankBenchmarks,
   RUNTIME_TEMPLATES,
@@ -85,8 +87,25 @@ test('rankBenchmarks orders runtimes correctly across all metrics', () => {
   assert.equal(byImage[0].runtimeId, 'go');
 });
 
-test('recommendations and agile plan contain actionable items', () => {
-  assert.ok(getArchitectureRecommendations().length >= 3);
+test('recommendations, hosting tiers, and monthly cost calculations are complete', () => {
+  const recs = getArchitectureRecommendations();
+  assert.ok(recs.length >= 3);
+  for (const rec of recs) {
+    for (const opt of rec.options) {
+      assert.ok(opt.monthlyCostEstimate.length > 0);
+    }
+  }
+  assert.ok(getHostingCostTiers().length >= 3);
   assert.ok(getAgilePlan().length >= 3);
   assert.equal(getRuntimeTemplate('node').baseImage, 'node:26-alpine');
+
+  const goUltraLow = calculateStackMonthlyCost(['go'], 'ultra-low-memory');
+  assert.equal(goUltraLow.totalMemoryMb, 16);
+  assert.equal(goUltraLow.maxCopiesOn1GbVps, 48);
+  assert.ok(goUltraLow.entryVpsMonthlyShareUsd < 0.25);
+
+  const multiStack = calculateStackMonthlyCost(['go', 'node', 'python', 'php'], 'multi-runtime-stack');
+  assert.equal(multiStack.totalMemoryMb, 352);
+  assert.equal(multiStack.maxCopiesOn1GbVps, 2);
 });
+

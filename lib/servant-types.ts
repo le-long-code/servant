@@ -80,11 +80,32 @@ export interface RecommendationItem {
   topic: string;
   options: {
     title: string;
+    monthlyCostEstimate: string;
     pros: string[];
     cons: string[];
     recommended?: boolean;
   }[];
   preferenceSummary: string;
+}
+
+export interface HostingCostTier {
+  provider: string;
+  tierLabel: string;
+  monthlyBaseUsd: string;
+  containerShareModel: string;
+  pros: string[];
+  cons: string[];
+  recommendedForV1?: boolean;
+}
+
+export interface StackCostEstimate {
+  totalMemoryMb: number;
+  totalCpuCores: number;
+  entryVpsMonthlyShareUsd: number;
+  hetzner4GbMonthlyShareUsd: number;
+  maxCopiesOn1GbVps: number;
+  cloudRunIdleUsd: number;
+  cloudRunActiveSampleUsd: number;
 }
 
 export interface AgileSprintStep {
@@ -95,3 +116,4 @@ export interface AgileSprintStep {
   deliverables: string[];
   aiStudioPrompt: string;
 }
+
