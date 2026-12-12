@@ -1,0 +1,62 @@
+services:
+  servant-node:
+    build:
+      context: ./templates/node
+      dockerfile: Dockerfile
+    environment:
+      - PORT=3000
+      - NODE_ENV=production
+    expose:
+      - "3000"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+          cpus: "0.50"
+
+  servant-python:
+    build:
+      context: ./templates/python
+      dockerfile: Dockerfile
+    environment:
+      - PORT=3000
+      - PYTHONUNBUFFERED=1
+    expose:
+      - "3000"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+          cpus: "0.50"
+
+  servant-go:
+    build:
+      context: ./templates/go
+      dockerfile: Dockerfile
+    environment:
+      - PORT=3000
+    expose:
+      - "3000"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 32M
+          cpus: "0.25"
+
+  servant-php:
+    build:
+      context: ./templates/php
+      dockerfile: Dockerfile
+    environment:
+      - PORT=3000
+    expose:
+      - "3000"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+          cpus: "0.50"

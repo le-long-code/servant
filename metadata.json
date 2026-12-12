@@ -1,0 +1,6 @@
+{
+  "name": "SERVANT",
+  "description": "SERvers for Agent Native Teams — Multi-language minimal server templates, Coolify docker-compose generator, and runtime benchmark studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
