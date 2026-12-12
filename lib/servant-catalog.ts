@@ -1838,22 +1838,22 @@ export function getAgilePlan(): AgileSprintStep[] {
     },
     {
       sprint: 'Sprint 3 (V1.2)',
-      title: 'Shared Database Benchmark History, Regression Tracking & Coolify Webhooks',
+      title: 'Cloud SQL Benchmark History, Regression Tracking & Coolify Webhooks',
       mode: 'Plan',
-      status: 'Next',
+      status: 'Complete',
       deliverables: [
-        'Persist benchmark runs to a shared database (Cloud SQL PostgreSQL or Firestore) to track latency & RSS regressions across Coolify deployments',
-        'Add Coolify API webhook trigger to deploy generated stacks directly from SERVANT',
-        'Exportable Markdown benchmark report cards for GitHub PRs',
+        'Cloud SQL (PostgreSQL) persistence via Drizzle ORM for benchmark runs, samples, and pinned baselines',
+        'Firebase Auth (Google Sign-In) gating saved runs, baselines, and Coolify webhook triggers',
+        'Automatic >10% p50 latency or RSS regression flagging and GitHub PR Markdown report exporter',
+        'Server-side Coolify deployment webhook dispatcher with SSRF checks and PostgreSQL audit logs',
       ],
-      aiStudioPrompt:
-        'Plan Sprint 3 for SERVANT: implement shared database persistence for benchmark run history so our team can track latency, memory RSS, and code-size regressions across Coolify deployments, add a Markdown benchmark report exporter for GitHub PRs, and wire an optional Coolify deployment webhook. Propose schema/collections and ask us to confirm between Cloud SQL (PostgreSQL) and Firestore before building.',
+      aiStudioPrompt: 'Completed in V1.2.',
     },
     {
       sprint: 'Sprint 4 (V2.0)',
       title: 'Agent-Native MCP Server & Automated Bundle Exporter',
       mode: 'Build',
-      status: 'Planned',
+      status: 'Next',
       deliverables: [
         'JSON/MCP endpoint (/api/templates) so AI coding agents can query templates and constraints',
         'One-click downloadable ZIP bundle generator for any selected Coolify stack',

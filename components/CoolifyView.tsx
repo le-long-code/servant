@@ -10,20 +10,48 @@ import {
 } from '@/lib/servant-catalog';
 import type {
   CoolifyConfigOptions,
+  CoolifyWebhookItem,
+  DeploymentLogItem,
   HostingUseCase,
   PhpProductionVariant,
   RuntimeId,
   TemplateTier,
 } from '@/lib/servant-types';
+import CoolifyWebhooksSection from './CoolifyWebhooksSection';
 
 interface CoolifyViewProps {
   options: CoolifyConfigOptions;
   onChangeOptions: (next: CoolifyConfigOptions) => void;
+  isAuthenticated: boolean;
+  authLoading: boolean;
+  webhooksLoading: boolean;
+  webhooksError: string | null;
+  webhooks: CoolifyWebhookItem[];
+  deploymentLogs: DeploymentLogItem[];
+  onSignIn: () => void;
+  onCreateWebhook: (payload: {
+    name: string;
+    targetUrl: string;
+    environmentLabel: string;
+    authHeaderToken: string;
+  }) => Promise<void>;
+  onDeleteWebhook: (webhookId: number) => Promise<void>;
+  onTriggerDeploy: (webhookId: number) => Promise<void>;
 }
 
 export default function CoolifyView({
   options,
   onChangeOptions,
+  isAuthenticated,
+  authLoading,
+  webhooksLoading,
+  webhooksError,
+  webhooks,
+  deploymentLogs,
+  onSignIn,
+  onCreateWebhook,
+  onDeleteWebhook,
+  onTriggerDeploy,
 }: CoolifyViewProps) {
   const [copied, setCopied] = useState(false);
 
@@ -502,6 +530,19 @@ export default function CoolifyView({
           </div>
         </div>
       </section>
+
+      <CoolifyWebhooksSection
+        isAuthenticated={isAuthenticated}
+        authLoading={authLoading}
+        loading={webhooksLoading}
+        error={webhooksError}
+        webhooks={webhooks}
+        logs={deploymentLogs}
+        onSignIn={onSignIn}
+        onCreateWebhook={onCreateWebhook}
+        onDeleteWebhook={onDeleteWebhook}
+        onTriggerDeploy={onTriggerDeploy}
+      />
     </div>
   );
 }

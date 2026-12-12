@@ -155,3 +155,76 @@ export interface AgileSprintStep {
   deliverables: string[];
   aiStudioPrompt: string;
 }
+
+export type RegressionStatusType =
+  | 'nominal'
+  | 'improved'
+  | 'regression'
+  | 'unbaselined';
+
+export interface SavedBenchmarkSample {
+  id: number;
+  runId: number;
+  variantId: VariantId;
+  runtimeId: RuntimeId;
+  tier: TemplateTier;
+  frameworkName: string;
+  mode: 'live' | 'reference';
+  coldStartMs: number;
+  p50Ms: number;
+  p95Ms: number;
+  requestsPerSec: number;
+  memoryRssMb: number;
+  imageSizeMb: number;
+  codeLines: number;
+  codeBytes: number;
+  regressionStatus: RegressionStatusType;
+  p50DeltaPct: number | null;
+  rssDeltaPct: number | null;
+}
+
+export interface SavedBenchmarkRun {
+  id: number;
+  label: string;
+  tierScope: 'all' | 'stdlib' | 'production';
+  regressionCount: number;
+  createdAt: string;
+  authorEmail: string;
+  authorName: string;
+  samples: SavedBenchmarkSample[];
+}
+
+export interface PinnedBaselineItem {
+  id: number;
+  variantId: VariantId;
+  p50Ms: number;
+  memoryRssMb: number;
+  codeBytes: number;
+  pinnedAt: string;
+  pinnedByEmail: string;
+}
+
+export interface CoolifyWebhookItem {
+  id: number;
+  name: string;
+  targetUrl: string;
+  environmentLabel: string;
+  hasAuthToken: boolean;
+  isOwner: boolean;
+  createdAt: string;
+  ownerEmail: string;
+}
+
+export interface DeploymentLogItem {
+  id: number;
+  webhookId: number;
+  webhookName: string;
+  environmentLabel: string;
+  runId: number | null;
+  httpStatus: number;
+  outcome: 'triggered' | 'failed';
+  responseExcerpt: string;
+  triggeredAt: string;
+  triggeredByEmail: string;
+}
+
