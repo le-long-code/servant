@@ -1,20 +1,91 @@
 # Agile Implementation Plan (Optimized for Google AI Studio)
 
-SERVANT is structured into focused, single-conversation sprints designed for **Google AI Studio Build** and **Planning** sessions. Each sprint ends with verifiable outputs, unit tests, and a copy-ready next prompt.
+SERVANT is structured into focused, **single-conversation sprints** designed for **Google AI Studio** (`Plan` and `Build` modes). Every sprint and implementation step is scoped to fit comfortably inside one context window and ends with verifiable tests plus a **copy-ready Next Conversation Prompt** specifying the exact **AI Studio Mode** and **Recommended Model**.
 
-## Sprint Overview
+---
 
-| Sprint | Focus | Mode | Status |
+## 1. Google AI Studio Mode & Model Selection Guide
+
+| Task Type | AI Studio Mode | Recommended Model | Why |
 | :--- | :--- | :--- | :--- |
-| **Sprint 1 (V1)** | 4 LTS minimal JSON servers, Coolify compose generator, live Node/Python host benchmarker, GitHub docs | Build (Ultra) | Complete |
-| **Sprint 2 (V1.1)** | Production variants (Fastify / FastAPI / Fiber / FrankenPHP & PHP-FPM + Nginx) + Stdlib vs. Production comparison toggles | Build (Ultra) | Complete |
-| **Sprint 3 (V1.2)** | Cloud SQL (PostgreSQL) benchmark history, Firebase Auth, >10% regression flags, PR Markdown exporter, and Coolify webhook audit log | Plan + Build | Complete |
-| **Sprint 4 (V2.0)** | Agent-native CLI & MCP server endpoint so autonomous coding agents can request and verify templates programmatically | Build | Next |
-| **Sprint 5 (V2.1)** | Multi-region container probe runner + GitHub repository ZIP/PR exporter | Build | Planned |
-| **Sprint 6 (V2.2)** | Common Framework & Dynamic ZIP Plugin System (`manifest.json`, `/admin/plugins/*`, `wazero` / `worker_threads` / `importlib` / `ZipArchive`) | Plan + Build | Planned |
+| **Architecture, schemas, multi-runtime contracts, security threat modeling** | `Plan` | **Gemini 2.5 Pro** | Strongest cross-file reasoning, trade-off analysis, and contract alignment before writing code. |
+| **Complex systems code (Go `wazero` WASM, Node `worker_threads`, FrankenPHP ZTS, full-stack + DB)** | `Build` | **Gemini 2.5 Pro** | Handles intricate concurrency, memory lifecycle, ABI bridges, and multi-file integration cleanly. |
+| **Focused single-slice implementation (Python stdlib/FastAPI, JSON API routes, UI copy/tables, release docs)** | `Build` / `Plan` | **Gemini 2.5 Flash** | Fast turnaround when the contract and reference pattern are already established in the codebase. |
 
-## Conversation Hygiene Rules for AI Studio
+---
 
-1. **One vertical slice per conversation**: Keep each prompt scoped to 1–2 user-facing workflows and 1 verification pass.
-2. **State persistence boundary**: Use local files + `localStorage` for V1/V1.1 stateless tooling; introduce Firestore or Cloud SQL in Sprint 3 only when multi-user history or shared leaderboards are required.
-3. **Copy-ready handoff**: Always end every session with the next Sprint Prompt and recommended AI Studio Mode (`Build` vs `Plan`).
+## 2. Project Sprint Roadmap
+
+| Sprint | Focus | Mode | Recommended Model | Status |
+| :--- | :--- | :--- | :--- | :--- |
+| **Sprint 1 (V1)** | 4 LTS minimal JSON servers, Coolify compose generator, live Node/Python host benchmarker, GitHub docs | `Build` (Ultra) | Gemini 2.5 Pro | Complete |
+| **Sprint 2 (V1.1)** | Production variants (Fastify / FastAPI / Fiber / FrankenPHP & PHP-FPM + Nginx) + Stdlib vs. Production comparison toggles | `Build` (Ultra) | Gemini 2.5 Pro | Complete |
+| **Sprint 3 (V1.2)** | Cloud SQL (PostgreSQL) benchmark history, Firebase Auth, >10% regression flags, PR Markdown exporter, and Coolify webhook audit log | `Plan` + `Build` | Gemini 2.5 Pro | Complete |
+| **Sprint 4 (V2.0)** | Agent-native CLI & MCP discovery endpoint (`/api/templates`) + downloadable ZIP stack exporter | `Build` | Gemini 2.5 Flash | Next |
+| **Sprint 5 (V2.1)** | Multi-region Coolify probe runner webhook + GitHub PR benchmark exporter | `Build` | Gemini 2.5 Flash | Planned |
+| **Sprint 6 (V2.2)** | Common Framework & Dynamic ZIP Plugin System (`manifest.json`, `/admin/plugins/*`, `wazero` / `worker_threads` / `importlib` / `ZipArchive`) | `Plan` + `Build` | Gemini 2.5 Pro | Planned |
+
+---
+
+## 3. Step-by-Step AI Studio Conversation Playbook: Dynamic ZIP Plugin System (Sprint 6)
+
+Execute Sprint 6 across **6 isolated Google AI Studio conversations**—one conversation per vertical slice—using the handoff prompt at the end of each step.
+
+### Conversation 1 — Shared Plugin Contract, Security Schema & Docker Volume Spec
+* **AI Studio Mode:** `Plan` · **Recommended Model:** `Gemini 2.5 Pro`
+* **Scope:** Finalize the cross-language `manifest.json` JSON Schema, `/app/data/registry.json` format, `/admin/plugins/*` & `/p/:pluginId/*` OpenAPI contract, `ADMIN_TOKEN` bearer rules, Zip Slip/size-bomb limits, and writable `/app/data` volume mounts across all 9 `templates/*`.
+* **Acceptance Criteria:** Sample `manifest.json` + malicious Zip Slip test fixtures defined; all 4 language loaders aligned to one HTTP contract.
+* **Next Conversation Prompt (→ Conversation 2):**
+  * **Mode:** `Build` · **Model:** `Gemini 2.5 Pro`
+  * > Using `docs/PLUGIN_ECOSYSTEM.md` and our finalized `manifest.json` contract, implement the common plugin framework (upload, activate, deactivate, uninstall, and `/p/:pluginId/*` dispatcher) in `templates/node` and `templates/node-fastify` using `fflate` and `node:worker_threads` for true isolate unload, plus writable `/app/data` volumes and `node:test` unit tests. At the end, provide the prompt for Conversation 3 with recommended AI Studio Mode and Model.
+
+### Conversation 2 — Node.js 26 + Fastify 5 Plugin Runtime (`worker_threads` + `fflate`)
+* **AI Studio Mode:** `Build` · **Recommended Model:** `Gemini 2.5 Pro`
+* **Scope:** `templates/node` and `templates/node-fastify`. Implement ZIP upload validation, `node:worker_threads` lifecycle (`worker.terminate()` on deactivate/uninstall to prevent V8 ESM heap leaks), `/p/:pluginId/*` catch-all dispatcher, and `USER node` `/app/data` permissions.
+* **Acceptance Criteria:** Upload → activate → invoke `/p/<id>/*` → deactivate → delete passes `node:test`; Zip Slip (`../`) returns HTTP `400`.
+* **Next Conversation Prompt (→ Conversation 3):**
+  * **Mode:** `Build` · **Model:** `Gemini 2.5 Flash`
+  * > Following the exact `/admin/plugins/*` and `manifest.json` contract now working in `templates/node`, implement the plugin framework in `templates/python` and `templates/python-fastapi` using Python 3.15 stdlib `zipfile` and `importlib.util`, including `registry.json` `mtime` synchronization for Uvicorn `--workers 2`, writable `/app/data` volumes, and `unittest` tests. At the end, provide the prompt for Conversation 4 with recommended AI Studio Mode and Model.
+
+### Conversation 3 — Python 3.15 + FastAPI/Uvicorn Plugin Runtime (`zipfile` + `importlib`)
+* **AI Studio Mode:** `Build` · **Recommended Model:** `Gemini 2.5 Flash`
+* **Scope:** `templates/python` and `templates/python-fastapi`. Implement zero-dependency `zipfile` + `importlib.util` loading, `sys.modules` + `gc.collect()` cleanup, multi-worker Uvicorn `registry.json` `mtime` sync, and `USER servant` `/app/data` volumes.
+* **Acceptance Criteria:** Zero extra pip dependencies in `templates/python`; Uvicorn multi-worker processes reflect activate/deactivate immediately; `unittest` passes.
+* **Next Conversation Prompt (→ Conversation 4):**
+  * **Mode:** `Build` · **Model:** `Gemini 2.5 Pro`
+  * > Implement the common plugin framework in `templates/go` and `templates/go-fiber` using `archive/zip` and `tetratelabs/wazero` (WebAssembly) so Go preserves `CGO_ENABLED=0` static builds with full deterministic memory unload via `mod.Close(ctx)`. Include `sync.RWMutex`-guarded `/p/:pluginId/*` dispatch, a sample `.wasm` plugin fixture, `alpine:3.25` `/app/data` permissions, and `go test` coverage. At the end, provide the prompt for Conversation 5 with recommended AI Studio Mode and Model.
+
+### Conversation 4 — Go 1.27 + Fiber v2 WASM Plugin Runtime (`archive/zip` + `wazero`)
+* **AI Studio Mode:** `Build` · **Recommended Model:** `Gemini 2.5 Pro`
+* **Scope:** `templates/go` and `templates/go-fiber`. Embed `tetratelabs/wazero`, expose host JSON request/response ABI, guard active module handles with `sync.RWMutex`, call `mod.Close(ctx)` on deactivate/uninstall, and keep `CGO_ENABLED=0` on `alpine:3.25`.
+* **Acceptance Criteria:** `CGO_ENABLED=0 go build` succeeds; sample `.wasm` plugin passes upload → activate → invoke → deactivate → uninstall in `go test`.
+* **Next Conversation Prompt (→ Conversation 5):**
+  * **Mode:** `Build` · **Model:** `Gemini 2.5 Pro`
+  * > Implement the common plugin framework across `templates/php`, `templates/php-frankenphp`, and `templates/php-fpm-nginx` using PHP 8.6 `ext-zip` (`ZipArchive`), closure-returning plugin entrypoints, `opcache_invalidate()` on upload/uninstall, FrankenPHP graceful worker reload on registry version bump, and shared `/app/data` volume mounts across both `php-fpm` and `nginx` containers. At the end, provide the prompt for Conversation 6 with recommended AI Studio Mode and Model.
+
+### Conversation 5 — PHP 8.6 CLI, FrankenPHP Worker & PHP-FPM + Nginx Plugin Runtime
+* **AI Studio Mode:** `Build` · **Recommended Model:** `Gemini 2.5 Pro`
+* **Scope:** `templates/php`, `templates/php-frankenphp`, and `templates/php-fpm-nginx`. Enable `ext-zip`, enforce closure-returning plugins (`Cannot redeclare class` safety in FrankenPHP workers), call `opcache_invalidate()`, and mount `servant_data:/app/data` on both FPM and Nginx containers.
+* **Acceptance Criteria:** Upgrades and uninstalls in FrankenPHP never cause redeclaration errors; CLI and FPM reflect state changes on the next HTTP request.
+* **Next Conversation Prompt (→ Conversation 6):**
+  * **Mode:** `Build` · **Model:** `Gemini 2.5 Pro`
+  * > Add an interactive Admin Plugin Manager tester & Coolify `/app/data` volume toggle in SERVANT Studio (Next.js app) and create `scripts/test-plugins.sh` to run end-to-end ZIP upload, activate, `/p/:id` invocation, deactivate, and uninstall smoke checks across all 9 templates. At the end, provide a final verification & release checklist prompt.
+
+### Conversation 6 — SERVANT Studio Plugin Workbench & Cross-Runtime Smoke Suite
+* **AI Studio Mode:** `Build` · **Recommended Model:** `Gemini 2.5 Pro`
+* **Scope:** Update Coolify Compose generator in `lib/servant-catalog.ts` with optional `servant_data:/app/data` + `ADMIN_TOKEN` env toggles, add `scripts/test-plugins.sh`, and update benchmark memory/image reference figures.
+* **Acceptance Criteria:** Unit tests, ESLint, Next.js build, Playwright UI checks, and `scripts/test-plugins.sh` pass cleanly.
+* **Next Conversation Prompt (→ Post-Release Review):**
+  * **Mode:** `Plan` · **Model:** `Gemini 2.5 Flash`
+  * > Review `CHANGELOG.md`, `docs/PLUGIN_ECOSYSTEM.md`, and `scripts/test-plugins.sh` results to draft release notes for SERVANT V2.2 and identify any remaining hardening or security audit items for V2.3.
+
+---
+
+## 4. Conversation Hygiene & End-of-Session Handoff Rules
+
+1. **One vertical slice per conversation:** Keep each AI Studio session scoped to 1 runtime pair or 1–2 user-facing workflows so context stays sharp and verifiable.
+2. **State persistence boundary:** Keep plugin registries inside `/app/data/registry.json` (container volume) for template servers, and reserve Cloud SQL / Firebase Auth for SERVANT Studio team history and audit logs.
+3. **Mandatory End-of-Conversation Handoff:** Every AI Studio conversation MUST conclude with a copy-ready **Next Conversation Prompt** stating:
+   - **Recommended Mode** (`Plan` or `Build`)
+   - **Recommended Model** (`Gemini 2.5 Pro` or `Gemini 2.5 Flash`)
+   - **Exact Scope & Acceptance Target** referencing existing repo docs (`docs/PLUGIN_ECOSYSTEM.md`, `docs/AGILE_PLAN.md`)

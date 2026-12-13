@@ -151,9 +151,24 @@ export interface AgileSprintStep {
   sprint: string;
   title: string;
   mode: 'Build' | 'Plan';
+  recommendedModel: string;
   status: 'Complete' | 'Next' | 'Planned';
   deliverables: string[];
   aiStudioPrompt: string;
+}
+
+export interface PluginConversationStep {
+  stepNumber: number;
+  title: string;
+  scopeLabel: string;
+  mode: 'Plan' | 'Build';
+  recommendedModel: string;
+  modelRationale: string;
+  deliverables: string[];
+  acceptanceCriteria: string[];
+  nextConversationPrompt: string;
+  nextConversationMode: 'Plan' | 'Build';
+  nextConversationModel: string;
 }
 
 export type RegressionStatusType =

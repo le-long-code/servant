@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import PluginEcosystemDocs from './PluginEcosystemDocs';
+import { getPluginConversationPlan } from '@/lib/plugin-ecosystem';
 import {
   calculateStackMonthlyCost,
   getAgilePlan,
@@ -33,6 +34,7 @@ export default function DocsPlanView() {
   const recommendations = getArchitectureRecommendations();
   const hostingTiers = getHostingCostTiers();
   const agileSteps = getAgilePlan();
+  const pluginConversations = getPluginConversationPlan();
   const costRows = getTemplatesByTier(costTier);
 
   const handleTabChange = async (tab: DocsTab) => {
@@ -59,8 +61,26 @@ export default function DocsPlanView() {
       await navigator.clipboard.writeText(text);
       setCopiedKey(key);
       setTimeout(() => setCopiedKey(null), 1800);
+      return;
     } catch {
-      // Ignore clipboard failure
+      // Fallback for restricted iframe contexts
+    }
+    try {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      const copied = document.execCommand('copy');
+      document.body.removeChild(textarea);
+      if (copied) {
+        setCopiedKey(key);
+        setTimeout(() => setCopiedKey(null), 1800);
+      }
+    } catch {
+      // Ignore copy failure
     }
   };
 
@@ -387,62 +407,191 @@ export default function DocsPlanView() {
       )}
 
       {activeTab === 'agile' && (
-        <section className="space-y-5">
-          {agileSteps.map((step) => (
-            <div
-              key={step.sprint}
-              className="rounded-xl border border-slate-200 bg-white p-6 space-y-4"
-            >
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <div className="space-y-0.5">
-                  <div className="text-xs font-mono text-slate-500">
-                    {step.sprint} · Recommended Mode: {step.mode} · {step.status}
-                  </div>
-                  <h2 className="text-lg font-semibold text-slate-900">
-                    {step.title}
-                  </h2>
-                </div>
-              </div>
-
-              <ul className="text-sm text-slate-600 space-y-1.5 list-disc pl-5">
-                {step.deliverables.map((d) => (
-                  <li key={d}>{d}</li>
-                ))}
-              </ul>
-
-              {step.status !== 'Complete' && (
-                <div className="border-t border-slate-100 pt-4 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-700">
-                      AI Studio Next Prompt (Mode: {step.mode})
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleCopy(step.sprint, step.aiStudioPrompt)}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
-                    >
-                      {copiedKey === step.sprint ? (
-                        <Check
-                          className="h-3.5 w-3.5 text-emerald-600"
-                          aria-hidden="true"
-                        />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                      )}
-                      <span>
-                        {copiedKey === step.sprint
-                          ? 'Copied Prompt'
-                          : 'Copy Prompt'}
-                      </span>
-                    </button>
-                  </div>
-                  <pre className="rounded-lg bg-slate-900 text-slate-100 font-mono text-xs p-3.5 whitespace-pre-wrap leading-relaxed">
-                    {step.aiStudioPrompt}
-                  </pre>
-                </div>
-              )}
+        <section className="space-y-10">
+          <div className="space-y-5">
+            <div className="space-y-1.5 max-w-3xl">
+              <h2 className="text-lg font-semibold text-slate-900">
+                01. Dynamic Plugin System — 6-Conversation Google AI Studio Playbook
+              </h2>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                Scoped into 6 single-conversation vertical slices. Each step specifies the AI Studio Mode, recommended Gemini model, acceptance criteria, and the copy-ready handoff prompt to paste at the end of that session.
+              </p>
             </div>
-          ))}
+
+            <div className="space-y-4">
+              {pluginConversations.map((conv) => {
+                const promptKey = `plugin-conv-${conv.stepNumber}`;
+                return (
+                  <article
+                    key={conv.stepNumber}
+                    className="rounded-xl border border-slate-200 bg-white p-6 space-y-4"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-slate-600">
+                          <span className="font-semibold text-blue-700">
+                            Conversation {conv.stepNumber} / 6
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>{conv.scopeLabel}</span>
+                        </div>
+                        <h3 className="text-base sm:text-lg font-semibold text-slate-900">
+                          {conv.title}
+                        </h3>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 text-xs font-mono shrink-0">
+                        <span className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 font-semibold text-slate-800">
+                          Mode: {conv.mode}
+                        </span>
+                        <span className="rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 font-semibold text-blue-800">
+                          Model: {conv.recommendedModel}
+                        </span>
+                      </div>
+                    </div>
+
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      <strong className="font-semibold text-slate-800">
+                        Model Fit:
+                      </strong>{' '}
+                      {conv.modelRationale}
+                    </p>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                      <div className="rounded-lg bg-slate-50 border border-slate-200/80 p-3.5 space-y-1.5">
+                        <div className="font-semibold text-slate-900">
+                          Conversation Deliverables
+                        </div>
+                        <ul className="space-y-1 text-slate-600 list-disc pl-4">
+                          {conv.deliverables.map((d) => (
+                            <li key={d}>{d}</li>
+                          ))}
+                        </ul>
+                      </div>
+                      <div className="rounded-lg bg-slate-50 border border-slate-200/80 p-3.5 space-y-1.5">
+                        <div className="font-semibold text-emerald-800">
+                          Verification / Acceptance Criteria
+                        </div>
+                        <ul className="space-y-1 text-slate-600 list-disc pl-4">
+                          {conv.acceptanceCriteria.map((a) => (
+                            <li key={a}>{a}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    </div>
+
+                    <div className="border-t border-slate-100 pt-4 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-700">
+                          End-of-Conversation Handoff → Next Prompt (Mode:{' '}
+                          <span className="font-mono text-slate-900">
+                            {conv.nextConversationMode}
+                          </span>{' '}
+                          · Model:{' '}
+                          <span className="font-mono text-blue-700">
+                            {conv.nextConversationModel}
+                          </span>
+                          )
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleCopy(promptKey, conv.nextConversationPrompt)
+                          }
+                          aria-label={`Copy next prompt for Conversation ${conv.stepNumber}`}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                        >
+                          {copiedKey === promptKey ? (
+                            <Check
+                              className="h-3.5 w-3.5 text-emerald-600"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                          <span>
+                            {copiedKey === promptKey
+                              ? 'Copied Prompt'
+                              : 'Copy Next Prompt'}
+                          </span>
+                        </button>
+                      </div>
+                      <pre className="rounded-lg bg-slate-900 text-slate-100 font-mono text-xs p-3.5 whitespace-pre-wrap leading-relaxed">
+                        {conv.nextConversationPrompt}
+                      </pre>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="border-t border-slate-200 pt-8 space-y-5">
+            <div className="space-y-1.5 max-w-3xl">
+              <h2 className="text-lg font-semibold text-slate-900">
+                02. Overall SERVANT Sprint Roadmap (V1 – V2.2)
+              </h2>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                High-level release milestones with AI Studio Mode and Model assignments for every upcoming sprint.
+              </p>
+            </div>
+
+            {agileSteps.map((step) => (
+              <div
+                key={step.sprint}
+                className="rounded-xl border border-slate-200 bg-white p-6 space-y-4"
+              >
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-mono text-slate-500">
+                      {step.sprint} · Mode: {step.mode} · Model: {step.recommendedModel} · {step.status}
+                    </div>
+                    <h3 className="text-lg font-semibold text-slate-900">
+                      {step.title}
+                    </h3>
+                  </div>
+                </div>
+
+                <ul className="text-sm text-slate-600 space-y-1.5 list-disc pl-5">
+                  {step.deliverables.map((d) => (
+                    <li key={d}>{d}</li>
+                  ))}
+                </ul>
+
+                {step.status !== 'Complete' && (
+                  <div className="border-t border-slate-100 pt-4 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-700">
+                        AI Studio Next Prompt (Mode: {step.mode} · Model: {step.recommendedModel})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(step.sprint, step.aiStudioPrompt)}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                      >
+                        {copiedKey === step.sprint ? (
+                          <Check
+                            className="h-3.5 w-3.5 text-emerald-600"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        <span>
+                          {copiedKey === step.sprint
+                            ? 'Copied Prompt'
+                            : 'Copy Prompt'}
+                        </span>
+                      </button>
+                    </div>
+                    <pre className="rounded-lg bg-slate-900 text-slate-100 font-mono text-xs p-3.5 whitespace-pre-wrap leading-relaxed">
+                      {step.aiStudioPrompt}
+                    </pre>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
         </section>
       )}
 

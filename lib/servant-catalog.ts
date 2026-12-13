@@ -1858,6 +1858,7 @@ export function getAgilePlan(): AgileSprintStep[] {
       sprint: 'Sprint 1 (V1)',
       title: 'Minimal JSON API Matrix, Coolify Compose & Live Host Probe',
       mode: 'Build',
+      recommendedModel: 'Gemini 2.5 Pro',
       status: 'Complete',
       deliverables: [
         '4 pre-configured LTS templates (Node.js 26, Python 3.15, Go 1.27, PHP 8.6)',
@@ -1871,6 +1872,7 @@ export function getAgilePlan(): AgileSprintStep[] {
       sprint: 'Sprint 2 (V1.1)',
       title: 'Production Framework & SAPI Variants (Fastify, FastAPI, Fiber, FrankenPHP & PHP-FPM + Nginx)',
       mode: 'Build',
+      recommendedModel: 'Gemini 2.5 Pro',
       status: 'Complete',
       deliverables: [
         'Stdlib vs. Production comparison toggle across Templates Workbench, Benchmark Lab, and Monthly Cost Estimator',
@@ -1883,6 +1885,7 @@ export function getAgilePlan(): AgileSprintStep[] {
       sprint: 'Sprint 3 (V1.2)',
       title: 'Cloud SQL Benchmark History, Regression Tracking & Coolify Webhooks',
       mode: 'Plan',
+      recommendedModel: 'Gemini 2.5 Pro',
       status: 'Complete',
       deliverables: [
         'Cloud SQL (PostgreSQL) persistence via Drizzle ORM for benchmark runs, samples, and pinned baselines',
@@ -1896,6 +1899,7 @@ export function getAgilePlan(): AgileSprintStep[] {
       sprint: 'Sprint 4 (V2.0)',
       title: 'Agent-Native MCP Server & Automated Bundle Exporter',
       mode: 'Build',
+      recommendedModel: 'Gemini 2.5 Flash',
       status: 'Next',
       deliverables: [
         'JSON/MCP endpoint (/api/templates) so AI coding agents can query templates and constraints',
@@ -1905,9 +1909,23 @@ export function getAgilePlan(): AgileSprintStep[] {
         'Add an agent-native JSON discovery API (/api/templates) and a client-side ZIP project exporter to SERVANT so teams and autonomous agents can download a complete ready-to-push GitHub repo for any selected runtime and Coolify configuration.',
     },
     {
+      sprint: 'Sprint 5 (V2.1)',
+      title: 'Multi-Region Container Probe Runner & GitHub PR Exporter',
+      mode: 'Build',
+      recommendedModel: 'Gemini 2.5 Flash',
+      status: 'Planned',
+      deliverables: [
+        'Remote Coolify probe runner webhook integration for real multi-region Docker stats',
+        'GitHub PR branch/gist export for benchmark regression summaries',
+      ],
+      aiStudioPrompt:
+        'Implement a remote Coolify probe runner integration and one-click GitHub PR benchmark summary exporter in SERVANT, keeping all secrets server-side and adding unit tests for payload formatting.',
+    },
+    {
       sprint: 'Sprint 6 (V2.2)',
       title: 'Common Framework & Admin ZIP Plugin Ecosystem Across All Templates',
       mode: 'Plan',
+      recommendedModel: 'Gemini 2.5 Pro',
       status: 'Planned',
       deliverables: [
         'Unified /admin/plugins/* upload, activate, deactivate, uninstall & /p/:pluginId/* catch-all dispatcher',
@@ -1915,7 +1933,7 @@ export function getAgilePlan(): AgileSprintStep[] {
         'Language-specific loaders: wazero WASM (Go), worker_threads (Node), zipfile/importlib (Python), ZipArchive + closures (PHP)',
       ],
       aiStudioPrompt:
-        'Implement the common plugin framework across templates/node, templates/python, templates/go, and templates/php using the manifest.json and /admin/plugins/* contract in docs/PLUGIN_ECOSYSTEM.md, with Docker /app/data volumes and unit tests.',
+        'Plan the 6-conversation rollout of the common plugin framework across templates/node, templates/python, templates/go, and templates/php following docs/PLUGIN_ECOSYSTEM.md and docs/AGILE_PLAN.md.',
     },
   ];
 }

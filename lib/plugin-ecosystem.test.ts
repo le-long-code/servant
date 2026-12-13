@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import {
   getLanguagePluginSpecs,
+  getPluginConversationPlan,
   LANGUAGE_PLUGIN_SPECS,
   PLUGIN_CONTROL_PLANE_ENDPOINTS,
   PLUGIN_MANIFEST_EXAMPLE,
@@ -48,7 +49,7 @@ test('plugin manifest example, endpoints, and security requirements are valid', 
   assert.ok(PLUGIN_SECURITY_REQUIREMENTS.length >= 4);
 });
 
-test('plugin documentation file exists on disk and appears in recommendations and agile plan', () => {
+test('plugin documentation file exists on disk and agile conversation playbook defines mode, model, and next prompt', () => {
   const docPath = path.join(process.cwd(), 'docs', 'PLUGIN_ECOSYSTEM.md');
   assert.ok(existsSync(docPath), `Missing documentation file: ${docPath}`);
 
@@ -56,5 +57,21 @@ test('plugin documentation file exists on disk and appears in recommendations an
   assert.ok(recs.some((r) => r.id === 'plugin-ecosystem'));
 
   const plan = getAgilePlan();
-  assert.ok(plan.some((s) => s.sprint.includes('Sprint 6')));
+  assert.equal(plan.length, 6);
+  for (const step of plan) {
+    assert.ok(step.recommendedModel.length > 0, `${step.sprint} missing recommendedModel`);
+  }
+
+  const conversations = getPluginConversationPlan();
+  assert.equal(conversations.length, 6);
+  conversations.forEach((conv, idx) => {
+    assert.equal(conv.stepNumber, idx + 1);
+    assert.ok(conv.mode === 'Plan' || conv.mode === 'Build');
+    assert.ok(conv.recommendedModel.startsWith('Gemini '));
+    assert.ok(conv.nextConversationMode === 'Plan' || conv.nextConversationMode === 'Build');
+    assert.ok(conv.nextConversationModel.startsWith('Gemini '));
+    assert.ok(conv.nextConversationPrompt.length > 40);
+    assert.ok(conv.deliverables.length >= 2);
+    assert.ok(conv.acceptanceCriteria.length >= 2);
+  });
 });
