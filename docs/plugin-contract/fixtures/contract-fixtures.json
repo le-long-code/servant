@@ -1,0 +1,229 @@
+{
+  "contractVersion": "1.0.0",
+  "securityLimits": {
+    "MAX_PLUGIN_ZIP_BYTES": 5242880,
+    "MAX_PLUGIN_UNCOMPRESSED_BYTES": 26214400,
+    "MAX_PLUGIN_ENTRY_COUNT": 200,
+    "MAX_PLUGIN_COMPRESSION_RATIO": 100,
+    "PLUGIN_ID_REGEX": "^[a-z0-9][a-z0-9-]{1,48}$"
+  },
+  "runtimeIds": ["node-26", "python-3.15", "go-1.27", "php-8.6"],
+  "authCases": [
+    {
+      "id": "auth-unset-admin-token-fail-closed",
+      "description": "When ADMIN_TOKEN env var is unset or empty, /admin/plugins/* MUST fail closed with 503.",
+      "env": { "ADMIN_TOKEN": "" },
+      "request": {
+        "method": "GET",
+        "path": "/admin/plugins",
+        "headers": { "Authorization": "Bearer anything" }
+      },
+      "expectedStatus": 503,
+      "expectedBody": {
+        "error": true,
+        "code": "ADMIN_TOKEN_UNCONFIGURED"
+      }
+    },
+    {
+      "id": "auth-missing-authorization-header",
+      "description": "Missing Authorization header returns 401 UNAUTHORIZED.",
+      "env": { "ADMIN_TOKEN": "test-admin-secret-token" },
+      "request": {
+        "method": "GET",
+        "path": "/admin/plugins",
+        "headers": {}
+      },
+      "expectedStatus": 401,
+      "expectedBody": {
+        "error": true,
+        "code": "UNAUTHORIZED"
+      }
+    },
+    {
+      "id": "auth-wrong-bearer-token",
+      "description": "Wrong Bearer token fails constant-time comparison and returns 401 UNAUTHORIZED.",
+      "env": { "ADMIN_TOKEN": "test-admin-secret-token" },
+      "request": {
+        "method": "POST",
+        "path": "/admin/plugins/audit-webhook/activate",
+        "headers": { "Authorization": "Bearer wrong-token" }
+      },
+      "expectedStatus": 401,
+      "expectedBody": {
+        "error": true,
+        "code": "UNAUTHORIZED"
+      }
+    },
+    {
+      "id": "auth-valid-bearer-list",
+      "description": "Valid Bearer token lists installed plugins.",
+      "env": { "ADMIN_TOKEN": "test-admin-secret-token" },
+      "request": {
+        "method": "GET",
+        "path": "/admin/plugins",
+        "headers": { "Authorization": "Bearer test-admin-secret-token" }
+      },
+      "expectedStatus": 200
+    }
+  ],
+  "uploadSecurityCases": [
+    {
+      "id": "upload-valid-raw-zip",
+      "description": "Valid plugin archive uploaded as application/zip is staged as inactive and returns 201.",
+      "fixtureZip": "valid-<runtime>-audit-webhook-1.0.0.zip",
+      "contentType": "application/zip",
+      "expectedStatus": 201,
+      "expectedPluginStatus": "inactive"
+    },
+    {
+      "id": "upload-duplicate-version-conflict",
+      "description": "Re-uploading the exact same (id, version) rejects with 409 DUPLICATE_PLUGIN_VERSION.",
+      "fixtureZip": "valid-<runtime>-audit-webhook-1.0.0.zip",
+      "precondition": "audit-webhook@1.0.0 already installed",
+      "expectedStatus": 409,
+      "expectedCode": "DUPLICATE_PLUGIN_VERSION"
+    },
+    {
+      "id": "reject-zip-slip-dotdot",
+      "description": "Archive entry containing ../../etc/cron.d/pwn is rejected with 400 ZIP_SLIP_DETECTED before extraction.",
+      "fixtureZip": "malicious-zip-slip-dotdot.zip",
+      "expectedStatus": 400,
+      "expectedCode": "ZIP_SLIP_DETECTED"
+    },
+    {
+      "id": "reject-zip-slip-absolute-path",
+      "description": "Archive entry starting with / (/tmp/pwned.txt) is rejected with 400 ZIP_SLIP_DETECTED.",
+      "fixtureZip": "malicious-zip-slip-abs.zip",
+      "expectedStatus": 400,
+      "expectedCode": "ZIP_SLIP_DETECTED"
+    },
+    {
+      "id": "reject-zip-slip-windows-drive",
+      "description": "Archive entry containing C:\\ drive letter is rejected with 400 ZIP_SLIP_DETECTED.",
+      "fixtureZip": "malicious-zip-slip-win-drive.zip",
+      "expectedStatus": 400,
+      "expectedCode": "ZIP_SLIP_DETECTED"
+    },
+    {
+      "id": "reject-zip-symlink",
+      "description": "Archive entry with POSIX symlink mode (0120000) is rejected with 400 SYMLINK_REJECTED.",
+      "fixtureZip": "malicious-zip-symlink.zip",
+      "expectedStatus": 400,
+      "expectedCode": "SYMLINK_REJECTED"
+    },
+    {
+      "id": "reject-zip-bomb-uncompressed",
+      "description": "Archive decompressing beyond 25 MiB (26214400 bytes) aborts with 413 ZIP_BOMB_DETECTED.",
+      "fixtureZip": "malicious-zip-bomb-uncompressed.zip",
+      "expectedStatus": 413,
+      "expectedCode": "ZIP_BOMB_DETECTED"
+    },
+    {
+      "id": "reject-zip-bomb-entry-count",
+      "description": "Archive with >200 entries aborts with 413 ARCHIVE_TOO_LARGE.",
+      "fixtureZip": "malicious-zip-bomb-entries.zip",
+      "expectedStatus": 413,
+      "expectedCode": "ARCHIVE_TOO_LARGE"
+    },
+    {
+      "id": "reject-missing-entry",
+      "description": "Manifest referencing a nonexistent entry file rejects with 422 MISSING_ENTRY.",
+      "fixtureZip": "invalid-missing-entry.zip",
+      "expectedStatus": 422,
+      "expectedCode": "MISSING_ENTRY"
+    },
+    {
+      "id": "reject-runtime-mismatch",
+      "description": "Manifest targeting a mismatched language runtime rejects with 422 RUNTIME_MISMATCH.",
+      "fixtureZip": "invalid-runtime-mismatch.zip",
+      "expectedStatus": 422,
+      "expectedCode": "RUNTIME_MISMATCH"
+    },
+    {
+      "id": "reject-checksum-mismatch",
+      "description": "Manifest whose checksumSha256 does not match the entry file SHA-256 rejects with 422 CHECKSUM_MISMATCH.",
+      "fixtureZip": "invalid-checksum-mismatch.zip",
+      "expectedStatus": 422,
+      "expectedCode": "CHECKSUM_MISMATCH"
+    }
+  ],
+  "lifecycleAndDispatchCases": [
+    {
+      "id": "dispatch-inactive-returns-404",
+      "description": "Request to /p/audit-webhook/status before activation returns 404 PLUGIN_INACTIVE.",
+      "request": { "method": "GET", "path": "/p/audit-webhook/status" },
+      "expectedStatus": 404,
+      "expectedCode": "PLUGIN_INACTIVE"
+    },
+    {
+      "id": "activate-plugin",
+      "description": "Activating audit-webhook loads entrypoint and updates registry.json.",
+      "request": {
+        "method": "POST",
+        "path": "/admin/plugins/audit-webhook/activate",
+        "headers": { "Authorization": "Bearer test-admin-secret-token", "Content-Type": "application/json" },
+        "body": { "version": "1.0.0" }
+      },
+      "expectedStatus": 200,
+      "expectedPluginStatus": "active"
+    },
+    {
+      "id": "dispatch-active-get-status",
+      "description": "GET /p/audit-webhook/status routes to active plugin and strips admin credentials.",
+      "request": {
+        "method": "GET",
+        "path": "/p/audit-webhook/status",
+        "headers": { "Authorization": "Bearer test-admin-secret-token" }
+      },
+      "expectedStatus": 200,
+      "expectedResponseSubset": { "plugin": "audit-webhook", "ok": true }
+    },
+    {
+      "id": "dispatch-active-post-ingest",
+      "description": "POST /p/audit-webhook/ingest forwards JSON payload to active plugin.",
+      "request": {
+        "method": "POST",
+        "path": "/p/audit-webhook/ingest",
+        "headers": { "Content-Type": "application/json" },
+        "body": { "event": "deploy.succeeded" }
+      },
+      "expectedStatus": 200,
+      "expectedResponseSubset": { "accepted": true, "event": "deploy.succeeded" }
+    },
+    {
+      "id": "deactivate-plugin",
+      "description": "Deactivating tears down runtime isolate and unmounts /p/audit-webhook/*.",
+      "request": {
+        "method": "POST",
+        "path": "/admin/plugins/audit-webhook/deactivate",
+        "headers": { "Authorization": "Bearer test-admin-secret-token" }
+      },
+      "expectedStatus": 200,
+      "expectedPluginStatus": "inactive"
+    },
+    {
+      "id": "dispatch-after-deactivate-returns-404",
+      "description": "GET /p/audit-webhook/status after deactivation returns 404 PLUGIN_INACTIVE.",
+      "request": { "method": "GET", "path": "/p/audit-webhook/status" },
+      "expectedStatus": 404,
+      "expectedCode": "PLUGIN_INACTIVE"
+    },
+    {
+      "id": "delete-plugin",
+      "description": "DELETE /admin/plugins/audit-webhook removes /app/data/plugins/audit-webhook and registry entry.",
+      "request": {
+        "method": "DELETE",
+        "path": "/admin/plugins/audit-webhook",
+        "headers": { "Authorization": "Bearer test-admin-secret-token" }
+      },
+      "expectedStatus": 200
+    },
+    {
+      "id": "dispatch-after-delete-returns-404",
+      "description": "GET /p/audit-webhook/status after deletion returns 404 PLUGIN_NOT_FOUND.",
+      "request": { "method": "GET", "path": "/p/audit-webhook/status" },
+      "expectedStatus": 404,
+      "expectedCode": "PLUGIN_NOT_FOUND"
+    }
+  ]
+}

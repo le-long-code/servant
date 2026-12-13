@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "revision": 3,
+  "updatedAt": "2026-12-13T09:00:00Z",
+  "plugins": {
+    "audit-webhook": {
+      "id": "audit-webhook",
+      "status": "active",
+      "activeVersion": "1.0.0",
+      "activatedAt": "2026-12-13T09:00:00Z",
+      "versions": {
+        "1.0.0": {
+          "version": "1.0.0",
+          "runtime": "node-26",
+          "name": "Audit Webhook",
+          "entry": "index.mjs",
+          "installPath": "/app/data/plugins/audit-webhook/1.0.0",
+          "routes": [
+            { "method": "POST", "path": "/ingest" },
+            { "method": "GET", "path": "/status" }
+          ],
+          "permissions": ["http:outbound", "env:read:WEBHOOK_SECRET"],
+          "limits": {
+            "maxMemoryMb": 32,
+            "timeoutMs": 5000
+          },
+          "checksumSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "installedAt": "2026-12-13T08:59:00Z"
+        }
+      }
+    }
+  }
+}

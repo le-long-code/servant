@@ -1,0 +1,18 @@
+{
+  "id": "audit-webhook",
+  "name": "Audit Webhook",
+  "version": "1.0.0",
+  "runtime": "node-26",
+  "entry": "index.mjs",
+  "description": "Sample SERVANT audit webhook plugin exposing /status and /ingest routes.",
+  "routes": [
+    { "method": "POST", "path": "/ingest" },
+    { "method": "GET", "path": "/status" }
+  ],
+  "permissions": ["http:outbound", "env:read:WEBHOOK_SECRET"],
+  "limits": {
+    "maxMemoryMb": 32,
+    "timeoutMs": 5000
+  },
+  "checksumSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}

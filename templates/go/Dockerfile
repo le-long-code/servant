@@ -10,7 +10,9 @@ COPY --from=builder /servant-go ./servant-go
 ENV PORT=3000
 EXPOSE 3000
 
-RUN adduser -D -H servant
+RUN adduser -D -H servant \
+  && mkdir -p /app/data/plugins \
+  && chown -R servant:servant /app/data
 USER servant
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=3s --retries=3 \

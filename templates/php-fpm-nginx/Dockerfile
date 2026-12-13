@@ -3,6 +3,7 @@ FROM php:8.6-fpm-alpine
 WORKDIR /app
 RUN docker-php-ext-install opcache
 COPY index.php /app/index.php
+RUN mkdir -p /app/data/plugins && chown -R www-data:www-data /app/data
 
 EXPOSE 9000
 

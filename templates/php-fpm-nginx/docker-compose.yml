@@ -3,6 +3,10 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    environment:
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
+    volumes:
+      - servant_data:/app/data
     restart: unless-stopped
     deploy:
       resources:
@@ -16,6 +20,8 @@ services:
       dockerfile: Dockerfile.nginx
     depends_on:
       - php-fpm
+    volumes:
+      - servant_data:/app/data:ro
     expose:
       - "3000"
     restart: unless-stopped
@@ -30,3 +36,6 @@ services:
       timeout: 3s
       retries: 3
       start_period: 5s
+
+volumes:
+  servant_data:

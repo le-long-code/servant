@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://servant.dev/schemas/plugin-manifest.schema.json",
+  "title": "SERVANT Plugin Manifest",
+  "description": "Canonical manifest.json schema required at the root of every admin-uploaded .zip plugin package across all SERVANT runtimes (Node.js 26, Python 3.15, Go 1.27, and PHP 8.6).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "name",
+    "version",
+    "runtime",
+    "entry",
+    "routes",
+    "checksumSha256"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "URL-safe plugin slug used in /p/:pluginId/* and /app/data/plugins/<id>/<version>/.",
+      "pattern": "^[a-z0-9][a-z0-9-]{1,48}$"
+    },
+    "name": {
+      "type": "string",
+      "description": "Human-readable plugin display name.",
+      "minLength": 1,
+      "maxLength": 80
+    },
+    "version": {
+      "type": "string",
+      "description": "Semantic version (SemVer 2.0.0) of this plugin build.",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-((?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\\+([0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*))?$"
+    },
+    "runtime": {
+      "type": "string",
+      "description": "Portable language-family target compatible with both stdlib and production variants of that language.",
+      "enum": ["node-26", "python-3.15", "go-1.27", "php-8.6"]
+    },
+    "entry": {
+      "type": "string",
+      "description": "Relative POSIX path inside the archive to the runtime entrypoint (e.g., index.mjs, main.py, plugin.wasm, index.php).",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^(?![/\\\\])(?!.*\\.\\.)(?![A-Za-z]:)[a-zA-Z0-9._/-]+\\.(mjs|py|wasm|php)$"
+    },
+    "description": {
+      "type": "string",
+      "description": "Optional summary of what the plugin handles.",
+      "maxLength": 500
+    },
+    "routes": {
+      "type": "array",
+      "description": "Declared HTTP routes exposed relative to /p/<id>.",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["method", "path"],
+        "properties": {
+          "method": {
+            "type": "string",
+            "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "ALL"]
+          },
+          "path": {
+            "type": "string",
+            "description": "Normalized route path starting with / relative to /p/:pluginId.",
+            "pattern": "^/(?!.*\\.\\.)[a-zA-Z0-9/_.:*-]*$"
+          }
+        }
+      }
+    },
+    "permissions": {
+      "type": "array",
+      "description": "Declared capability grants requested by the plugin.",
+      "maxItems": 32,
+      "uniqueItems": true,
+      "default": [],
+      "items": {
+        "type": "string",
+        "pattern": "^(http:outbound|storage:plugin-rw|env:read:[A-Z][A-Z0-9_]{0,63})$"
+      }
+    },
+    "limits": {
+      "type": "object",
+      "description": "Optional runtime execution guardrails enforced by isolates (Worker, WASM, subprocess).",
+      "additionalProperties": false,
+      "properties": {
+        "maxMemoryMb": {
+          "type": "integer",
+          "minimum": 4,
+          "maximum": 256
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 50,
+          "maximum": 30000
+        }
+      }
+    },
+    "checksumSha256": {
+      "type": "string",
+      "description": "Lowercase hexadecimal SHA-256 digest of the entrypoint file specified by `entry`.",
+      "pattern": "^[a-f0-9]{64}$"
+    }
+  }
+}

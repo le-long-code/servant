@@ -1,0 +1,215 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "SERVANT Dynamic ZIP Plugin Control Plane & Dispatcher",
+    "version": "1.0.0",
+    "description": "Unified HTTP contract implemented by all 9 SERVANT server templates (Node.js 26, Fastify 5, Python 3.15, FastAPI, Go 1.27, Fiber v2, PHP 8.6 CLI, FrankenPHP, PHP-FPM + Nginx)."
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAdminToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Constant-time comparison against process/container ADMIN_TOKEN. If ADMIN_TOKEN is unset or empty, all /admin/plugins/* endpoints fail closed with HTTP 503."
+      }
+    },
+    "schemas": {
+      "ErrorEnvelope": {
+        "type": "object",
+        "required": ["error", "code", "message"],
+        "additionalProperties": false,
+        "properties": {
+          "error": { "type": "boolean", "const": true },
+          "code": {
+            "type": "string",
+            "enum": [
+              "ADMIN_TOKEN_UNCONFIGURED",
+              "UNAUTHORIZED",
+              "INVALID_ARCHIVE",
+              "ZIP_SLIP_DETECTED",
+              "SYMLINK_REJECTED",
+              "ARCHIVE_TOO_LARGE",
+              "ZIP_BOMB_DETECTED",
+              "INVALID_MANIFEST",
+              "RUNTIME_MISMATCH",
+              "MISSING_ENTRY",
+              "CHECKSUM_MISMATCH",
+              "DUPLICATE_PLUGIN_VERSION",
+              "PLUGIN_NOT_FOUND",
+              "VERSION_NOT_FOUND",
+              "PLUGIN_INACTIVE",
+              "PLUGIN_LOAD_FAILED",
+              "ROUTE_NOT_FOUND"
+            ]
+          },
+          "message": { "type": "string" },
+          "details": { "type": "object", "additionalProperties": true }
+        }
+      },
+      "PluginSummary": {
+        "type": "object",
+        "required": ["id", "version", "status", "routes", "activatedAt", "installedVersions"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "version": { "type": ["string", "null"] },
+          "runtime": { "type": "string", "enum": ["node-26", "python-3.15", "go-1.27", "php-8.6"] },
+          "status": { "type": "string", "enum": ["active", "inactive"] },
+          "routes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["method", "path"],
+              "properties": {
+                "method": { "type": "string" },
+                "path": { "type": "string" }
+              }
+            }
+          },
+          "activatedAt": { "type": ["string", "null"], "format": "date-time" },
+          "installedVersions": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/admin/plugins": {
+      "get": {
+        "summary": "List installed plugins",
+        "security": [{ "bearerAdminToken": [] }],
+        "responses": {
+          "200": {
+            "description": "Current registry list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["revision", "plugins"],
+                  "properties": {
+                    "revision": { "type": "integer" },
+                    "plugins": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/PluginSummary" }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "Missing or invalid Bearer token", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } } } },
+          "503": { "description": "ADMIN_TOKEN not configured (fail closed)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } } } }
+        }
+      }
+    },
+    "/admin/plugins/upload": {
+      "post": {
+        "summary": "Upload, validate, and stage a .zip plugin archive as inactive",
+        "security": [{ "bearerAdminToken": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/zip": { "schema": { "type": "string", "format": "binary" } },
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": ["file"],
+                "properties": { "file": { "type": "string", "format": "binary" } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Plugin staged at /app/data/plugins/<id>/<version>/ with status inactive",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["plugin", "revision"],
+                  "properties": {
+                    "plugin": { "$ref": "#/components/schemas/PluginSummary" },
+                    "revision": { "type": "integer" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "Zip Slip, symlink entry, corrupt archive, or invalid manifest JSON", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } } } },
+          "401": { "description": "Unauthorized", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } } } },
+          "409": { "description": "Duplicate (id, version) already installed", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } } } },
+          "413": { "description": "Exceeds 5 MiB zip, 25 MiB uncompressed, or 200 entry limits", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } } } },
+          "422": { "description": "Runtime mismatch, missing entry file, or SHA-256 checksum mismatch", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } } } },
+          "503": { "description": "ADMIN_TOKEN not configured", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } } } }
+        }
+      }
+    },
+    "/admin/plugins/{id}/activate": {
+      "post": {
+        "summary": "Activate an installed plugin version and mount under /p/{id}/*",
+        "security": [{ "bearerAdminToken": [] }],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": { "version": { "type": "string" } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Plugin activated" },
+          "401": { "description": "Unauthorized" },
+          "404": { "description": "Unknown plugin id or version" },
+          "422": { "description": "Entrypoint failed to load or register" },
+          "503": { "description": "ADMIN_TOKEN not configured" }
+        }
+      }
+    },
+    "/admin/plugins/{id}/deactivate": {
+      "post": {
+        "summary": "Deactivate an active plugin, teardown isolate, and unmount /p/{id}/*",
+        "security": [{ "bearerAdminToken": [] }],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Plugin deactivated (idempotent if already inactive)" },
+          "401": { "description": "Unauthorized" },
+          "404": { "description": "Unknown plugin id" },
+          "503": { "description": "ADMIN_TOKEN not configured" }
+        }
+      }
+    },
+    "/admin/plugins/{id}": {
+      "delete": {
+        "summary": "Deactivate if active, remove /app/data/plugins/{id} from disk, and delete registry entry",
+        "security": [{ "bearerAdminToken": [] }],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Plugin uninstalled" },
+          "401": { "description": "Unauthorized" },
+          "404": { "description": "Unknown plugin id" },
+          "503": { "description": "ADMIN_TOKEN not configured" }
+        }
+      }
+    },
+    "/p/{pluginId}/{subpath}": {
+      "parameters": [
+        { "name": "pluginId", "in": "path", "required": true, "schema": { "type": "string" } },
+        { "name": "subpath", "in": "path", "required": true, "schema": { "type": "string" } }
+      ],
+      "get": { "summary": "Dispatch GET request to active plugin" },
+      "post": { "summary": "Dispatch POST request to active plugin" },
+      "put": { "summary": "Dispatch PUT request to active plugin" },
+      "patch": { "summary": "Dispatch PATCH request to active plugin" },
+      "delete": { "summary": "Dispatch DELETE request to active plugin" }
+    }
+  }
+}

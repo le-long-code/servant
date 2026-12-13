@@ -1,0 +1,161 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://servant.dev/schemas/plugin-registry.schema.json",
+  "title": "SERVANT Plugin Registry (/app/data/registry.json)",
+  "description": "Canonical persistent registry state stored atomically at /app/data/registry.json across all SERVANT container templates.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "revision", "updatedAt", "plugins"],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "revision": {
+      "type": "integer",
+      "description": "Monotonically increasing state revision incremented on every upload, activate, deactivate, or uninstall mutation for multi-worker mtime/revision synchronization.",
+      "minimum": 0
+    },
+    "updatedAt": {
+      "type": "string",
+      "description": "RFC 3339 UTC timestamp of the last atomic registry write.",
+      "format": "date-time"
+    },
+    "plugins": {
+      "type": "object",
+      "description": "Map of installed plugins keyed by plugin id.",
+      "propertyNames": {
+        "pattern": "^[a-z0-9][a-z0-9-]{1,48}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/pluginRecord"
+      }
+    }
+  },
+  "$defs": {
+    "pluginRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "status", "activeVersion", "activatedAt", "versions"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{1,48}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "inactive"]
+        },
+        "activeVersion": {
+          "type": ["string", "null"],
+          "description": "Currently active SemVer version when status is active, or null when inactive.",
+          "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-((?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\\+([0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*))?$"
+        },
+        "activatedAt": {
+          "type": ["string", "null"],
+          "description": "RFC 3339 UTC timestamp when activeVersion was activated, or null when inactive.",
+          "format": "date-time"
+        },
+        "versions": {
+          "type": "object",
+          "description": "Installed versions keyed by SemVer string.",
+          "minProperties": 1,
+          "additionalProperties": {
+            "$ref": "#/$defs/pluginVersionRecord"
+          }
+        }
+      }
+    },
+    "pluginVersionRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "runtime",
+        "name",
+        "entry",
+        "installPath",
+        "routes",
+        "checksumSha256",
+        "installedAt"
+      ],
+      "properties": {
+        "version": {
+          "type": "string",
+          "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-((?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\\+([0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*))?$"
+        },
+        "runtime": {
+          "type": "string",
+          "enum": ["node-26", "python-3.15", "go-1.27", "php-8.6"]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "entry": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^(?![/\\\\])(?!.*\\.\\.)(?![A-Za-z]:)[a-zA-Z0-9._/-]+\\.(mjs|py|wasm|php)$"
+        },
+        "installPath": {
+          "type": "string",
+          "description": "Absolute container path where this version was atomically promoted.",
+          "pattern": "^/app/data/plugins/[a-z0-9][a-z0-9-]{1,48}/[^/]+$"
+        },
+        "routes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["method", "path"],
+            "properties": {
+              "method": {
+                "type": "string",
+                "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "ALL"]
+              },
+              "path": {
+                "type": "string",
+                "pattern": "^/(?!.*\\.\\.)[a-zA-Z0-9/_.:*-]*$"
+              }
+            }
+          }
+        },
+        "permissions": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string",
+            "pattern": "^(http:outbound|storage:plugin-rw|env:read:[A-Z][A-Z0-9_]{0,63})$"
+          }
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "maxMemoryMb": {
+              "type": "integer",
+              "minimum": 4,
+              "maximum": 256
+            },
+            "timeoutMs": {
+              "type": "integer",
+              "minimum": 50,
+              "maximum": 30000
+            }
+          }
+        },
+        "checksumSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "installedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    }
+  }
+}

@@ -5,6 +5,9 @@ services:
       dockerfile: Dockerfile
     environment:
       - PORT=3000
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
+    volumes:
+      - servant_data:/app/data
     expose:
       - "3000"
     restart: unless-stopped
@@ -19,3 +22,6 @@ services:
       timeout: 3s
       retries: 3
       start_period: 3s
+
+volumes:
+  servant_data:

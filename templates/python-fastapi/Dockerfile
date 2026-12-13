@@ -10,7 +10,9 @@ ENV PYTHONDONTWRITEBYTECODE=1
 ENV PORT=3000
 EXPOSE 3000
 
-RUN useradd -r -s /bin/false servant
+RUN useradd -r -s /bin/false servant \
+  && mkdir -p /app/data/plugins \
+  && chown -R servant:servant /app/data
 USER servant
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
