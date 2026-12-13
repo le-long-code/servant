@@ -3,7 +3,7 @@ FROM node:26-alpine
 WORKDIR /app
 COPY package.json ./
 RUN npm install --omit=dev --no-audit --no-fund
-COPY server.mjs ./
+COPY server.mjs plugin-manager.mjs plugin-worker.mjs ./
 
 ENV NODE_ENV=production
 ENV PORT=3000
