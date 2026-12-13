@@ -171,9 +171,303 @@ writeFileSync(
   ])
 );
 
-// 4. Valid Go 1.27 minimal WASM header module placeholder (full ABI compiled in Conversation 4)
-// Minimal valid WebAssembly binary: magic (\0asm) + version (1)
-const goWasmEntry = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+// 4. Valid Go 1.27 WASM plugin module implementing SERVANT WASM ABI v1
+// Exports: memory, alloc(size)->ptr, dealloc(ptr,size), register()->i32, teardown(), handle(ptr,len)->i64
+function buildAuditWebhookWasm() {
+  const uleb128 = (n) => {
+    const out = [];
+    do {
+      let b = n & 0x7f;
+      n >>>= 7;
+      if (n !== 0) b |= 0x80;
+      out.push(b);
+    } while (n !== 0);
+    return out;
+  };
+  const sleb128 = (n) => {
+    const out = [];
+    let more = true;
+    while (more) {
+      let b = n & 0x7f;
+      n >>= 7;
+      if ((n === 0 && (b & 0x40) === 0) || (n === -1 && (b & 0x40) !== 0)) {
+        more = false;
+      } else {
+        b |= 0x80;
+      }
+      out.push(b);
+    }
+    return out;
+  };
+  const str = (s) => {
+    const b = Buffer.from(s, 'utf8');
+    return [...uleb128(b.length), ...b];
+  };
+  const section = (id, body) => [id, ...uleb128(body.length), ...body];
+  const vec = (items) => [ ...uleb128(items.length), ...items.flat() ];
+
+  const OP = {
+    block: 0x02, loop: 0x03, if: 0x04, else: 0x05, end: 0x0b,
+    br: 0x0c, br_if: 0x0d, return: 0x0f, call: 0x10,
+    local_get: 0x20, local_set: 0x21, local_tee: 0x22,
+    global_get: 0x23, global_set: 0x24,
+    i32_load8_u: 0x2d, i32_store8: 0x3a,
+    memory_size: 0x3f, memory_grow: 0x40,
+    i32_const: 0x41, i64_const: 0x42,
+    i32_eqz: 0x45, i32_eq: 0x46, i32_ne: 0x47, i32_lt_s: 0x48, i32_lt_u: 0x49,
+    i32_gt_u: 0x4b, i32_ge_s: 0x4e, i32_ge_u: 0x4f,
+    i32_add: 0x6a, i32_sub: 0x6b, i32_mul: 0x6c, i32_div_u: 0x6e,
+    i64_extend_i32_u: 0xad, i64_or: 0x84, i64_shl: 0x86,
+  };
+  const T = { i32: 0x7f, i64: 0x7e, void: 0x40 };
+
+  const strings = [
+    { key: 'PATH_STATUS', val: '"path":"/status"' },
+    { key: 'PATH_INGEST', val: '"path":"/ingest"' },
+    { key: 'METHOD_POST', val: '"method":"POST"' },
+    { key: 'BODY_OBJ', val: '"body":{' },
+    { key: 'RESP_STATUS', val: '{"status":200,"body":{"plugin":"audit-webhook","ok":true}}' },
+    { key: 'RESP_EMPTY', val: '{"status":200,"body":{"accepted":true}}' },
+    { key: 'RESP_PREFIX', val: '{"status":200,"body":{"accepted":true,' },
+    { key: 'RESP_SUFFIX', val: '}}' },
+    { key: 'RESP_404', val: '{"status":404,"body":{"error":true,"code":"ROUTE_NOT_FOUND","message":"Not found"}}' },
+  ];
+  const off = {};
+  const len = {};
+  const dataChunks = [];
+  let cursor = 0;
+  for (const s of strings) {
+    const buf = Buffer.from(s.val, 'utf8');
+    off[s.key] = cursor;
+    len[s.key] = buf.length;
+    dataChunks.push(buf);
+    cursor += buf.length;
+  }
+  const dataBlob = Buffer.concat(dataChunks);
+
+  const types = [
+    [0x60, 1, T.i32, 1, T.i32],
+    [0x60, 2, T.i32, T.i32, 0],
+    [0x60, 0, 1, T.i32],
+    [0x60, 0, 0],
+    [0x60, 2, T.i32, T.i32, 1, T.i64],
+    [0x60, 4, T.i32, T.i32, T.i32, T.i32, 1, T.i32],
+    [0x60, 3, T.i32, T.i32, T.i32, 0],
+  ];
+  const funcTypeIdxs = [0, 1, 2, 3, 4, 5, 6];
+  const globals = [
+    [T.i32, 0x01, OP.i32_const, ...sleb128(4096), OP.end],
+    [T.i32, 0x01, OP.i32_const, ...sleb128(0), OP.end],
+  ];
+
+  const allocBody = [
+    ...vec([[2, T.i32]]),
+    OP.global_get, 0,
+    OP.local_tee, 1,
+    OP.local_get, 0,
+    OP.i32_add,
+    OP.local_tee, 2,
+    OP.memory_size, 0,
+    OP.i32_const, ...sleb128(65536),
+    OP.i32_mul,
+    OP.i32_gt_u,
+    OP.if, T.void,
+      OP.local_get, 2,
+      OP.memory_size, 0,
+      OP.i32_const, ...sleb128(65536),
+      OP.i32_mul,
+      OP.i32_sub,
+      OP.i32_const, ...sleb128(65535),
+      OP.i32_add,
+      OP.i32_const, ...sleb128(65536),
+      OP.i32_div_u,
+      OP.memory_grow, 0,
+      OP.i32_const, ...sleb128(-1),
+      OP.i32_eq,
+      OP.if, T.void,
+        OP.i32_const, 0,
+        OP.return,
+      OP.end,
+    OP.end,
+    OP.local_get, 2,
+    OP.global_set, 0,
+    OP.local_get, 1,
+    OP.end,
+  ];
+  const deallocBody = [...vec([]), OP.end];
+  const registerBody = [...vec([]), OP.i32_const, 1, OP.global_set, 1, OP.i32_const, 0, OP.end];
+  const teardownBody = [...vec([]), OP.i32_const, 0, OP.global_set, 1, OP.end];
+
+  const findSubBody = [
+    ...vec([[3, T.i32]]),
+    OP.local_get, 3, OP.i32_eqz,
+    OP.if, T.void, OP.local_get, 0, OP.return, OP.end,
+    OP.local_get, 1, OP.local_get, 3, OP.i32_lt_u,
+    OP.if, T.void, OP.i32_const, ...sleb128(-1), OP.return, OP.end,
+    OP.local_get, 1, OP.local_get, 3, OP.i32_sub, OP.local_set, 6,
+    OP.i32_const, 0, OP.local_set, 4,
+    OP.block, T.void,
+      OP.loop, T.void,
+        OP.local_get, 4, OP.local_get, 6, OP.i32_gt_u, OP.br_if, 1,
+        OP.i32_const, 0, OP.local_set, 5,
+        OP.block, T.void,
+          OP.loop, T.void,
+            OP.local_get, 5, OP.local_get, 3, OP.i32_ge_u,
+            OP.if, T.void, OP.local_get, 0, OP.local_get, 4, OP.i32_add, OP.return, OP.end,
+            OP.local_get, 0, OP.local_get, 4, OP.i32_add, OP.local_get, 5, OP.i32_add, OP.i32_load8_u, 0, 0,
+            OP.local_get, 2, OP.local_get, 5, OP.i32_add, OP.i32_load8_u, 0, 0,
+            OP.i32_ne, OP.br_if, 1,
+            OP.local_get, 5, OP.i32_const, 1, OP.i32_add, OP.local_set, 5,
+            OP.br, 0,
+          OP.end,
+        OP.end,
+        OP.local_get, 4, OP.i32_const, 1, OP.i32_add, OP.local_set, 4,
+        OP.br, 0,
+      OP.end,
+    OP.end,
+    OP.i32_const, ...sleb128(-1),
+    OP.end,
+  ];
+
+  const memcpyBody = [
+    ...vec([[1, T.i32]]),
+    OP.i32_const, 0, OP.local_set, 3,
+    OP.block, T.void,
+      OP.loop, T.void,
+        OP.local_get, 3, OP.local_get, 2, OP.i32_ge_u, OP.br_if, 1,
+        OP.local_get, 0, OP.local_get, 3, OP.i32_add,
+        OP.local_get, 1, OP.local_get, 3, OP.i32_add, OP.i32_load8_u, 0, 0,
+        OP.i32_store8, 0, 0,
+        OP.local_get, 3, OP.i32_const, 1, OP.i32_add, OP.local_set, 3,
+        OP.br, 0,
+      OP.end,
+    OP.end,
+    OP.end,
+  ];
+
+  const packRet = (ptrExpr, lenExpr) => [
+    ...ptrExpr, OP.i64_extend_i32_u, OP.i64_const, ...sleb128(32), OP.i64_shl,
+    ...lenExpr, OP.i64_extend_i32_u, OP.i64_or,
+  ];
+
+  const handleBody = [
+    ...vec([[11, T.i32]]),
+    OP.local_get, 0, OP.local_get, 1,
+    OP.i32_const, ...sleb128(off.PATH_STATUS), OP.i32_const, ...sleb128(len.PATH_STATUS),
+    OP.call, 5, OP.i32_const, 0, OP.i32_ge_s,
+    OP.if, T.void,
+      ...packRet([OP.i32_const, ...sleb128(off.RESP_STATUS)], [OP.i32_const, ...sleb128(len.RESP_STATUS)]),
+      OP.return,
+    OP.end,
+
+    OP.local_get, 0, OP.local_get, 1,
+    OP.i32_const, ...sleb128(off.PATH_INGEST), OP.i32_const, ...sleb128(len.PATH_INGEST),
+    OP.call, 5, OP.i32_const, 0, OP.i32_ge_s,
+    OP.if, T.void,
+      OP.local_get, 0, OP.local_get, 1,
+      OP.i32_const, ...sleb128(off.METHOD_POST), OP.i32_const, ...sleb128(len.METHOD_POST),
+      OP.call, 5, OP.i32_const, 0, OP.i32_ge_s,
+      OP.if, T.void,
+        OP.local_get, 0, OP.local_get, 1,
+        OP.i32_const, ...sleb128(off.BODY_OBJ), OP.i32_const, ...sleb128(len.BODY_OBJ),
+        OP.call, 5, OP.local_tee, 2, OP.i32_const, 0, OP.i32_lt_s,
+        OP.if, T.void,
+          ...packRet([OP.i32_const, ...sleb128(off.RESP_EMPTY)], [OP.i32_const, ...sleb128(len.RESP_EMPTY)]),
+          OP.return,
+        OP.end,
+        OP.local_get, 2, OP.i32_const, ...sleb128(len.BODY_OBJ), OP.i32_add, OP.local_tee, 3,
+        OP.i32_load8_u, 0, 0, OP.i32_const, ...sleb128(125), OP.i32_eq,
+        OP.if, T.void,
+          ...packRet([OP.i32_const, ...sleb128(off.RESP_EMPTY)], [OP.i32_const, ...sleb128(len.RESP_EMPTY)]),
+          OP.return,
+        OP.end,
+        OP.local_get, 3, OP.local_set, 4,
+        OP.local_get, 0, OP.local_get, 1, OP.i32_add, OP.local_set, 5,
+        OP.i32_const, 1, OP.local_set, 6,
+        OP.i32_const, 0, OP.local_set, 7,
+        OP.i32_const, 0, OP.local_set, 8,
+        OP.block, T.void,
+          OP.loop, T.void,
+            OP.local_get, 4, OP.local_get, 5, OP.i32_ge_u, OP.br_if, 1,
+            OP.local_get, 4, OP.i32_load8_u, 0, 0, OP.local_set, 9,
+            OP.local_get, 7,
+            OP.if, T.void,
+              OP.local_get, 8,
+              OP.if, T.void, OP.i32_const, 0, OP.local_set, 8,
+              OP.else,
+                OP.local_get, 9, OP.i32_const, ...sleb128(92), OP.i32_eq,
+                OP.if, T.void, OP.i32_const, 1, OP.local_set, 8,
+                OP.else,
+                  OP.local_get, 9, OP.i32_const, ...sleb128(34), OP.i32_eq,
+                  OP.if, T.void, OP.i32_const, 0, OP.local_set, 7, OP.end,
+                OP.end,
+              OP.end,
+            OP.else,
+              OP.local_get, 9, OP.i32_const, ...sleb128(34), OP.i32_eq,
+              OP.if, T.void, OP.i32_const, 1, OP.local_set, 7,
+              OP.else,
+                OP.local_get, 9, OP.i32_const, ...sleb128(123), OP.i32_eq,
+                OP.if, T.void, OP.local_get, 6, OP.i32_const, 1, OP.i32_add, OP.local_set, 6,
+                OP.else,
+                  OP.local_get, 9, OP.i32_const, ...sleb128(125), OP.i32_eq,
+                  OP.if, T.void,
+                    OP.local_get, 6, OP.i32_const, 1, OP.i32_sub, OP.local_tee, 6, OP.i32_eqz,
+                    OP.if, T.void,
+                      OP.local_get, 4, OP.local_get, 3, OP.i32_sub, OP.local_tee, 10,
+                      OP.i32_const, ...sleb128(len.RESP_PREFIX + len.RESP_SUFFIX), OP.i32_add, OP.local_tee, 12,
+                      OP.call, 0, OP.local_tee, 11, OP.i32_eqz,
+                      OP.if, T.void,
+                        ...packRet([OP.i32_const, ...sleb128(off.RESP_EMPTY)], [OP.i32_const, ...sleb128(len.RESP_EMPTY)]),
+                        OP.return,
+                      OP.end,
+                      OP.local_get, 11, OP.i32_const, ...sleb128(off.RESP_PREFIX), OP.i32_const, ...sleb128(len.RESP_PREFIX), OP.call, 6,
+                      OP.local_get, 11, OP.i32_const, ...sleb128(len.RESP_PREFIX), OP.i32_add, OP.local_get, 3, OP.local_get, 10, OP.call, 6,
+                      OP.local_get, 11, OP.i32_const, ...sleb128(len.RESP_PREFIX), OP.i32_add, OP.local_get, 10, OP.i32_add, OP.i32_const, ...sleb128(off.RESP_SUFFIX), OP.i32_const, ...sleb128(len.RESP_SUFFIX), OP.call, 6,
+                      ...packRet([OP.local_get, 11], [OP.local_get, 12]),
+                      OP.return,
+                    OP.end,
+                  OP.end,
+                OP.end,
+              OP.end,
+            OP.end,
+            OP.local_get, 4, OP.i32_const, 1, OP.i32_add, OP.local_set, 4,
+            OP.br, 0,
+          OP.end,
+        OP.end,
+        ...packRet([OP.i32_const, ...sleb128(off.RESP_EMPTY)], [OP.i32_const, ...sleb128(len.RESP_EMPTY)]),
+        OP.return,
+      OP.end,
+    OP.end,
+
+    ...packRet([OP.i32_const, ...sleb128(off.RESP_404)], [OP.i32_const, ...sleb128(len.RESP_404)]),
+    OP.end,
+  ];
+
+  const bodies = [allocBody, deallocBody, registerBody, teardownBody, handleBody, findSubBody, memcpyBody];
+  return Buffer.from([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    ...section(1, vec(types)),
+    ...section(3, vec(funcTypeIdxs.map((idx) => [...uleb128(idx)]))),
+    ...section(5, vec([[0x01, ...uleb128(1), ...uleb128(64)]])),
+    ...section(6, vec(globals)),
+    ...section(7, vec([
+      [...str('memory'), 0x02, 0x00],
+      [...str('alloc'), 0x00, 0x00],
+      [...str('dealloc'), 0x00, 0x01],
+      [...str('register'), 0x00, 0x02],
+      [...str('teardown'), 0x00, 0x03],
+      [...str('handle'), 0x00, 0x04],
+    ])),
+    ...section(10, vec(bodies.map((b) => [...uleb128(b.length), ...b]))),
+    ...section(11, vec([[0x00, OP.i32_const, 0, OP.end, ...uleb128(dataBlob.length), ...dataBlob]])),
+  ]);
+}
+
+const goWasmEntry = buildAuditWebhookWasm();
+if (!WebAssembly.validate(goWasmEntry)) {
+  throw new Error('Generated audit-webhook WASM module failed WebAssembly.validate');
+}
+writeFileSync(path.join(process.cwd(), 'docs', 'plugin-contract', 'fixtures', 'sample-audit-webhook.wasm'), goWasmEntry);
 writeFileSync(
   path.join(OUT_DIR, 'valid-go-audit-webhook-1.0.0.zip'),
   buildZip([

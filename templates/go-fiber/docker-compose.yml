@@ -14,7 +14,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 48M
+          memory: 96M
           cpus: "0.50"
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
