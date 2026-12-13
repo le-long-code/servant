@@ -1,7 +1,12 @@
 FROM php:8.6-cli-alpine
 
 WORKDIR /app
-COPY index.php ./
+RUN apk add --no-cache libzip \
+  && apk add --no-cache --virtual .build-deps libzip-dev \
+  && docker-php-ext-install zip \
+  && apk del .build-deps \
+  && printf "upload_max_filesize=8M\npost_max_size=10M\n" > /usr/local/etc/php/conf.d/servant.ini
+COPY index.php plugin_manager.php ./
 
 ENV PORT=3000
 EXPOSE 3000

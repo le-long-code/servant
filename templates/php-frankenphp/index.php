@@ -1,20 +1,32 @@
 <?php
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/plugin_manager.php';
+
 ignore_user_abort(true);
 
-$handler = static function (): void {
-    header('Content-Type: application/json');
-    $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
-    echo json_encode(
-        $path === '/health'
-            ? ['status' => 'healthy', 'runtime' => 'php-8.6-frankenphp']
-            : ['service' => 'servant', 'runtime' => 'php-8.6-frankenphp', 'status' => 'ok', 'timestamp' => gmdate('c')]
+$pluginManager = new PluginManager();
+$pluginManager->init();
+
+$handler = static function () use ($pluginManager): void {
+    $response = ServantRouter::handle(
+        $pluginManager,
+        'php-8.6-frankenphp',
+        ServantRouter::collectSapiRequest()
     );
+    ServantRouter::emitSapiResponse($response);
 };
 
 if (function_exists('frankenphp_handle_request')) {
     while (frankenphp_handle_request($handler)) {
         gc_collect_cycles();
+        if ($pluginManager->shouldReloadWorker()) {
+            break;
+        }
     }
+    $pluginManager->shutdown();
 } else {
     $handler();
+    $pluginManager->shutdown();
 }

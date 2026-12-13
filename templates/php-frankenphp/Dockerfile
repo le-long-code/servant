@@ -1,9 +1,10 @@
 FROM dunglas/frankenphp:1-php8.6-alpine
 
 WORKDIR /app
-RUN install-php-extensions opcache
+RUN install-php-extensions opcache zip \
+  && printf "upload_max_filesize=8M\npost_max_size=10M\n" > /usr/local/etc/php/conf.d/servant.ini
 COPY Caddyfile /etc/caddy/Caddyfile
-COPY index.php /app/index.php
+COPY index.php plugin_manager.php /app/
 
 ENV PORT=3000
 ENV FRANKENPHP_CONFIG="worker /app/index.php"

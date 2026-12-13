@@ -1,8 +1,16 @@
 <?php
-header('Content-Type: application/json');
-$path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
-echo json_encode(
-  $path === '/health'
-    ? ['status' => 'healthy', 'runtime' => 'php-8.6-fpm-nginx']
-    : ['service' => 'servant', 'runtime' => 'php-8.6-fpm-nginx', 'status' => 'ok', 'timestamp' => gmdate('c')]
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/plugin_manager.php';
+
+$pluginManager = new PluginManager();
+$pluginManager->init();
+
+$response = ServantRouter::handle(
+    $pluginManager,
+    'php-8.6-fpm-nginx',
+    ServantRouter::collectSapiRequest()
 );
+ServantRouter::emitSapiResponse($response);
+$pluginManager->shutdown();

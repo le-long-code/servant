@@ -7,7 +7,10 @@
 
 :{$PORT:3000} {
 	root * /app
+	@blocked path /data /data/* /plugin_manager.php /plugin_manager_test.php
+	respond @blocked 404
 	php_server {
 		worker /app/index.php 2
+		try_files /index.php
 	}
 }
