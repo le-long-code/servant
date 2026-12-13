@@ -35,3 +35,19 @@ Assuming a single entry-level Coolify VPS (`$5.00 / mo` for 1 GB RAM with `768 M
 | **Coolify on Entry 1 GB VPS** | **$5.00 / mo flat** | **$2.29 / mo** share (`$5.00` node) | **48 containers** | Small teams running 2–15 low-memory micro-APIs |
 | **Serverless (Cloud Run Pay-Per-Use)** | **$0.00 idle** · ~$4–$18 active | ~$8.00 / mo (spiky traffic) | Scales to zero | Intermittent webhook listeners & staging previews |
 | **Managed PaaS (Per-Service Pricing)** | **$5.00 – $7.00 / service** | **$20.00 – $28.00 / mo** | $5+ per service | Zero-ops single-service prototypes |
+
+---
+
+## 4. Common Framework & Dynamic ZIP Plugin Architecture
+
+When extending SERVANT servers with admin-uploaded `.zip` plugins (upload → activate → deactivate → uninstall), keep a single `/admin/plugins/*` control plane + `/p/:pluginId/*` catch-all dispatcher while matching the plugin execution engine to each language's memory model:
+
+| Approach | Est. Container Overhead | Pros | Cons |
+| :--- | :--- | :--- | :--- |
+| **Go + WebAssembly (`wazero`)** *(Recommended for isolation)* | **+8–15 MB** binary, `CGO_ENABLED=0` preserved | True memory sandbox, deterministic unload (`Close()`), multi-language plugin targets | Requires compiling plugins to `.wasm` before zipping |
+| **Node.js `Worker` Threads (`fflate` + `worker_threads`)** | **+1–3 MB** disk, ~12–20 MB RSS per active worker | True V8 isolate unload via `worker.terminate()`; avoids ESM module cache leaks | Requires `fflate`/`adm-zip` or Alpine `unzip` for `.zip` extraction |
+| **Python `zipfile` + `importlib` (or subprocess)** | **0 MB** extra deps in stdlib | Native `zipfile` + `importlib`; simplest single-worker implementation | Multi-worker `uvicorn --workers > 1` needs shared `registry.json` / SQLite sync |
+| **PHP `ZipArchive` + Closure Dispatch** | **+2 MB** (`ext-zip`) | Zero-leak per-request unload in CLI & PHP-FPM + Nginx (`opcache_invalidate`) | FrankenPHP persistent workers cannot unload global classes (closures or worker recycle required) |
+
+See [Common Framework & Dynamic ZIP Plugin Ecosystem](./PLUGIN_ECOSYSTEM.md) for the complete `manifest.json` contract, security checklist, and language comparison matrix.
+

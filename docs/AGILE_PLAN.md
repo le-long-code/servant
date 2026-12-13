@@ -11,6 +11,7 @@ SERVANT is structured into focused, single-conversation sprints designed for **G
 | **Sprint 3 (V1.2)** | Cloud SQL (PostgreSQL) benchmark history, Firebase Auth, >10% regression flags, PR Markdown exporter, and Coolify webhook audit log | Plan + Build | Complete |
 | **Sprint 4 (V2.0)** | Agent-native CLI & MCP server endpoint so autonomous coding agents can request and verify templates programmatically | Build | Next |
 | **Sprint 5 (V2.1)** | Multi-region container probe runner + GitHub repository ZIP/PR exporter | Build | Planned |
+| **Sprint 6 (V2.2)** | Common Framework & Dynamic ZIP Plugin System (`manifest.json`, `/admin/plugins/*`, `wazero` / `worker_threads` / `importlib` / `ZipArchive`) | Plan + Build | Planned |
 
 ## Conversation Hygiene Rules for AI Studio
 

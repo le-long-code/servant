@@ -1806,6 +1806,49 @@ export function getArchitectureRecommendations(): RecommendationItem[] {
         },
       ],
     },
+    {
+      id: 'plugin-ecosystem',
+      topic: 'Common Framework & Dynamic ZIP Plugin System Across All 4 Languages',
+      preferenceSummary:
+        'Keep one unified /admin/plugins/* ZIP control plane and /p/:pluginId/* catch-all dispatcher across all 9 variants, using wazero WASM for Go (preserving CGO_ENABLED=0), Worker Threads for Node.js, zipfile + importlib for Python, and closure-returning scripts + opcache_invalidate for PHP.',
+      options: [
+        {
+          title: 'Go + wazero (WASM) / Node Worker Threads',
+          monthlyCostEstimate: '+8–15 MB Go binary · +12–20 MB Node RSS',
+          recommended: true,
+          pros: [
+            'True deterministic memory unload on deactivate/uninstall (Close / terminate)',
+            'Crash & sandbox isolation protects the host API server from buggy plugins',
+            'Preserves CGO_ENABLED=0 static Go builds without .so ABI lock-in',
+          ],
+          cons: [
+            'Go plugins require compiling to .wasm before creating the upload .zip',
+          ],
+        },
+        {
+          title: 'Python zipfile + importlib / PHP ZipArchive + Closures',
+          monthlyCostEstimate: '0 MB extra deps (Python) · +2 MB ext-zip (PHP)',
+          pros: [
+            'Minimal boilerplate and immediate source-level interpretation from .zip',
+            'PHP-FPM + Nginx provides zero-leak per-request unload automatically',
+          ],
+          cons: [
+            'Multi-worker Uvicorn and FrankenPHP worker mode need shared registry sync or closure hygiene',
+          ],
+        },
+        {
+          title: 'In-Process Go .so Plugins / Unisolated Node ESM import()',
+          monthlyCostEstimate: 'Requires CGO_ENABLED=1 (Go) · Leaks heap (Node)',
+          pros: [
+            'Native function-call speed without serialization overhead',
+          ],
+          cons: [
+            'Go stdlib plugin (.so) cannot unload (no dlclose) and breaks static Alpine portability',
+            'V8 ESM module cache retains deactivated plugin memory until process restart',
+          ],
+        },
+      ],
+    },
   ];
 }
 
@@ -1860,6 +1903,19 @@ export function getAgilePlan(): AgileSprintStep[] {
       ],
       aiStudioPrompt:
         'Add an agent-native JSON discovery API (/api/templates) and a client-side ZIP project exporter to SERVANT so teams and autonomous agents can download a complete ready-to-push GitHub repo for any selected runtime and Coolify configuration.',
+    },
+    {
+      sprint: 'Sprint 6 (V2.2)',
+      title: 'Common Framework & Admin ZIP Plugin Ecosystem Across All Templates',
+      mode: 'Plan',
+      status: 'Planned',
+      deliverables: [
+        'Unified /admin/plugins/* upload, activate, deactivate, uninstall & /p/:pluginId/* catch-all dispatcher',
+        'Zip Slip / zip-bomb validation + /app/data persistent volume mounts in templates/* Dockerfiles and Compose',
+        'Language-specific loaders: wazero WASM (Go), worker_threads (Node), zipfile/importlib (Python), ZipArchive + closures (PHP)',
+      ],
+      aiStudioPrompt:
+        'Implement the common plugin framework across templates/node, templates/python, templates/go, and templates/php using the manifest.json and /admin/plugins/* contract in docs/PLUGIN_ECOSYSTEM.md, with Docker /app/data volumes and unit tests.',
     },
   ];
 }

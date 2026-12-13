@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import { Check, Copy } from 'lucide-react';
+import PluginEcosystemDocs from './PluginEcosystemDocs';
 import {
   calculateStackMonthlyCost,
   getAgilePlan,
@@ -19,7 +20,7 @@ interface RepoDocItem {
   content: string;
 }
 
-type DocsTab = 'recommendations' | 'agile' | 'repo';
+type DocsTab = 'recommendations' | 'plugins' | 'agile' | 'repo';
 
 export default function DocsPlanView() {
   const [activeTab, setActiveTab] = useState<DocsTab>('recommendations');
@@ -96,6 +97,19 @@ export default function DocsPlanView() {
           <button
             type="button"
             role="tab"
+            aria-selected={activeTab === 'plugins'}
+            onClick={() => handleTabChange('plugins')}
+            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'plugins'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Plugin System
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={activeTab === 'agile'}
             onClick={() => handleTabChange('agile')}
             className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
@@ -121,6 +135,8 @@ export default function DocsPlanView() {
           </button>
         </div>
       </section>
+
+      {activeTab === 'plugins' && <PluginEcosystemDocs />}
 
       {activeTab === 'recommendations' && (
         <section className="space-y-10">

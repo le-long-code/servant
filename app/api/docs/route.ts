@@ -4,6 +4,7 @@ import path from 'node:path';
 
 const DOC_FILES = [
   { id: 'readme', title: 'README.md', path: 'README.md' },
+  { id: 'plugin-ecosystem', title: 'Dynamic Plugin Ecosystem', path: 'docs/PLUGIN_ECOSYSTEM.md' },
   { id: 'agile', title: 'Agile Plan (AI Studio)', path: 'docs/AGILE_PLAN.md' },
   { id: 'decisions', title: 'Architecture & Pros/Cons', path: 'docs/ARCHITECTURE_DECISIONS.md' },
   { id: 'coolify', title: 'Coolify Deploy Guide', path: 'docs/COOLIFY_DEPLOY.md' },

@@ -46,7 +46,7 @@ const NAV_ITEMS: {
   {
     id: 'docs',
     label: 'Docs & Agile Plan',
-    sublabel: 'GitHub & roadmap',
+    sublabel: 'Plugins, docs & roadmap',
     icon: BookOpen,
   },
 ];

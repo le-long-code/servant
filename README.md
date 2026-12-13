@@ -48,6 +48,7 @@ VARIANT=all REQUESTS=200 ./scripts/benchmark.sh
 
 ## Documentation Index
 
+- [Common Framework & Dynamic ZIP Plugin Ecosystem](./docs/PLUGIN_ECOSYSTEM.md)
 - [Agile Implementation Plan (AI Studio Optimized)](./docs/AGILE_PLAN.md)
 - [Architecture Decisions & Recommendations (Pros/Cons)](./docs/ARCHITECTURE_DECISIONS.md)
 - [Coolify Deployment Guide](./docs/COOLIFY_DEPLOY.md)
