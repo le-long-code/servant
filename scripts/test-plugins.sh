@@ -1,0 +1,464 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# SERVANT Cross-Runtime Plugin Lifecycle Smoke Suite
+# Verifies all 9 templates end-to-end:
+#   /health -> 401 fail-closed auth -> Zip Slip 400 -> valid ZIP upload 201 ->
+#   inactive 404 -> activate 200 -> GET /p/audit-webhook/status 200 ->
+#   POST /p/audit-webhook/ingest 200 -> deactivate 200 -> inactive 404 ->
+#   DELETE uninstall 200 -> removed 404 + empty registry
+#
+# Usage:
+#   ./scripts/test-plugins.sh [variant]
+#   VARIANT=all MODE=auto ./scripts/test-plugins.sh
+#   MODE=host ./scripts/test-plugins.sh node
+#
+# Valid variants:
+#   all | stdlib | production | node | node-fastify | python | python-fastapi |
+#   go | go-fiber | php | php-frankenphp | php-fpm-nginx
+
+VARIANT="${1:-${VARIANT:-all}}"
+MODE="${MODE:-auto}"
+BASE_PORT="${BASE_PORT:-3250}"
+ADMIN_TOKEN="${ADMIN_TOKEN:-servant-smoke-$(date +%s)-$$}"
+
+STDLIB_VARIANTS=("node" "python" "go" "php")
+PROD_VARIANTS=("node-fastify" "python-fastapi" "go-fiber" "php-frankenphp" "php-fpm-nginx")
+ALL_VARIANTS=("node" "node-fastify" "python" "python-fastapi" "go" "go-fiber" "php" "php-frankenphp" "php-fpm-nginx")
+
+case "${VARIANT}" in
+  all)
+    TARGETS=("${ALL_VARIANTS[@]}")
+    ;;
+  stdlib)
+    TARGETS=("${STDLIB_VARIANTS[@]}")
+    ;;
+  production)
+    TARGETS=("${PROD_VARIANTS[@]}")
+    ;;
+  node|node-fastify|python|python-fastapi|go|go-fiber|php|php-frankenphp|php-fpm-nginx)
+    TARGETS=("${VARIANT}")
+    ;;
+  *)
+    echo "Unknown variant '${VARIANT}'. Expected all, stdlib, production, or one of: ${ALL_VARIANTS[*]}" >&2
+    exit 2
+    ;;
+esac
+
+if [ "${MODE}" = "auto" ]; then
+  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    MODE="docker"
+  else
+    MODE="host"
+  fi
+fi
+
+if [ "${MODE}" != "docker" ] && [ "${MODE}" != "host" ]; then
+  echo "Invalid MODE '${MODE}'. Expected auto, docker, or host." >&2
+  exit 2
+fi
+
+if ! command -v curl >/dev/null 2>&1; then
+  echo "curl is required to run scripts/test-plugins.sh" >&2
+  exit 1
+fi
+
+FIXTURES_DIR="docs/plugin-contract/fixtures/zips"
+if [ ! -f "${FIXTURES_DIR}/valid-node-audit-webhook-1.0.0.zip" ]; then
+  echo "Generating contract ZIP fixtures via scripts/generate-plugin-fixtures.mjs..."
+  node scripts/generate-plugin-fixtures.mjs >/dev/null
+fi
+
+ZIP_SLIP_FIXTURE="${FIXTURES_DIR}/malicious-zip-slip-dotdot.zip"
+if [ ! -f "${ZIP_SLIP_FIXTURE}" ]; then
+  echo "Missing adversarial fixture: ${ZIP_SLIP_FIXTURE}" >&2
+  exit 1
+fi
+
+ACTIVE_CONTAINERS=()
+ACTIVE_VOLUMES=()
+ACTIVE_COMPOSE_PROJECTS=()
+ACTIVE_PIDS=()
+TMP_DIRS=()
+
+cleanup() {
+  for pid in "${ACTIVE_PIDS[@]:-}"; do
+    if [ -n "${pid}" ] && kill -0 "${pid}" >/dev/null 2>&1; then
+      kill "${pid}" >/dev/null 2>&1 || true
+      wait "${pid}" >/dev/null 2>&1 || true
+    fi
+  done
+
+  for entry in "${ACTIVE_COMPOSE_PROJECTS[@]:-}"; do
+    proj="${entry%%|*}"
+    rest="${entry#*|}"
+    base_f="${rest%%|*}"
+    ov_f="${rest#*|}"
+    docker compose -p "${proj}" -f "${base_f}" -f "${ov_f}" down -v >/dev/null 2>&1 || true
+  done
+
+  for cid in "${ACTIVE_CONTAINERS[@]:-}"; do
+    if [ -n "${cid}" ]; then
+      docker rm -f "${cid}" >/dev/null 2>&1 || true
+    fi
+  done
+
+  for vol in "${ACTIVE_VOLUMES[@]:-}"; do
+    if [ -n "${vol}" ]; then
+      docker volume rm -f "${vol}" >/dev/null 2>&1 || true
+    fi
+  done
+
+  for dir in "${TMP_DIRS[@]:-}"; do
+    if [ -n "${dir}" ] && [ -d "${dir}" ]; then
+      rm -rf "${dir}"
+    fi
+  done
+}
+trap cleanup EXIT
+
+fixture_for_variant() {
+  case "$1" in
+    node|node-fastify)
+      echo "${FIXTURES_DIR}/valid-node-audit-webhook-1.0.0.zip"
+      ;;
+    python|python-fastapi)
+      echo "${FIXTURES_DIR}/valid-python-audit-webhook-1.0.0.zip"
+      ;;
+    go|go-fiber)
+      echo "${FIXTURES_DIR}/valid-go-audit-webhook-1.0.0.zip"
+      ;;
+    php|php-frankenphp|php-fpm-nginx)
+      echo "${FIXTURES_DIR}/valid-php-audit-webhook-1.0.0.zip"
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+wait_for_health() {
+  local base_url="$1"
+  local attempts=60
+  for ((n=1; n<=attempts; n++)); do
+    if curl -sf "${base_url}/health" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 0.25
+  done
+  return 1
+}
+
+http_call() {
+  local method="$1"
+  local url="$2"
+  local auth_header="${3:-}"
+  local content_type="${4:-}"
+  local data_arg="${5:-}"
+  local out_file="$6"
+
+  local -a args=(-sS -o "${out_file}" -w "%{http_code}" -X "${method}")
+  if [ -n "${auth_header}" ]; then
+    args+=(-H "Authorization: ${auth_header}")
+  fi
+  if [ -n "${content_type}" ]; then
+    args+=(-H "Content-Type: ${content_type}")
+  fi
+  if [ -n "${data_arg}" ]; then
+    if [[ "${data_arg}" == @* ]]; then
+      args+=(--data-binary "${data_arg}")
+    else
+      args+=(-d "${data_arg}")
+    fi
+  fi
+  args+=("${url}")
+  curl "${args[@]}"
+}
+
+assert_status() {
+  local step="$1"
+  local expected="$2"
+  local actual="$3"
+  local body_file="$4"
+  if [ "${actual}" != "${expected}" ]; then
+    echo "  [FAIL] ${step}: expected HTTP ${expected}, got HTTP ${actual}" >&2
+    echo "  Response body: $(cat "${body_file}")" >&2
+    return 1
+  fi
+}
+
+assert_body_regex() {
+  local step="$1"
+  local pattern="$2"
+  local body_file="$3"
+  if ! grep -Eq "${pattern}" "${body_file}"; then
+    echo "  [FAIL] ${step}: response did not match /${pattern}/" >&2
+    echo "  Response body: $(cat "${body_file}")" >&2
+    return 1
+  fi
+}
+
+run_http_smoke() {
+  local variant="$1"
+  local base_url="$2"
+  local valid_zip="$3"
+  local work_dir="$4"
+  local resp="${work_dir}/resp.json"
+  local bearer="Bearer ${ADMIN_TOKEN}"
+
+  # 1. Health check
+  local code
+  code=$(http_call GET "${base_url}/health" "" "" "" "${resp}")
+  assert_status "${variant} GET /health" "200" "${code}" "${resp}"
+
+  # 2. Fail-closed admin auth without token
+  code=$(http_call GET "${base_url}/admin/plugins" "" "" "" "${resp}")
+  assert_status "${variant} unauthenticated GET /admin/plugins" "401" "${code}" "${resp}"
+  assert_body_regex "${variant} unauthenticated code" '"UNAUTHORIZED"' "${resp}"
+
+  # 3. Adversarial Zip Slip rejection
+  code=$(http_call POST "${base_url}/admin/plugins/upload" "${bearer}" "application/zip" "@${ZIP_SLIP_FIXTURE}" "${resp}")
+  assert_status "${variant} Zip Slip upload" "400" "${code}" "${resp}"
+  assert_body_regex "${variant} Zip Slip code" '"ZIP_SLIP_DETECTED"' "${resp}"
+
+  # 4. Upload valid runtime plugin ZIP -> 201 inactive
+  code=$(http_call POST "${base_url}/admin/plugins/upload" "${bearer}" "application/zip" "@${valid_zip}" "${resp}")
+  assert_status "${variant} valid ZIP upload" "201" "${code}" "${resp}"
+  assert_body_regex "${variant} upload status inactive" '"inactive"' "${resp}"
+
+  # 5. Invoke while inactive -> 404
+  code=$(http_call GET "${base_url}/p/audit-webhook/status" "" "" "" "${resp}")
+  assert_status "${variant} inactive dispatch blocked" "404" "${code}" "${resp}"
+
+  # 6. Activate -> 200
+  code=$(http_call POST "${base_url}/admin/plugins/audit-webhook/activate" "${bearer}" "application/json" '{"version":"1.0.0"}' "${resp}")
+  assert_status "${variant} activate plugin" "200" "${code}" "${resp}"
+  assert_body_regex "${variant} active status" '"active"' "${resp}"
+
+  # 7. Invoke GET /p/audit-webhook/status -> 200
+  code=$(http_call GET "${base_url}/p/audit-webhook/status" "" "" "" "${resp}")
+  assert_status "${variant} GET /p/audit-webhook/status" "200" "${code}" "${resp}"
+  assert_body_regex "${variant} status ok:true" '"ok"[[:space:]]*:[[:space:]]*true' "${resp}"
+
+  # 8. Invoke POST /p/audit-webhook/ingest -> 200
+  code=$(http_call POST "${base_url}/p/audit-webhook/ingest" "" "application/json" '{"event":"smoke.test"}' "${resp}")
+  assert_status "${variant} POST /p/audit-webhook/ingest" "200" "${code}" "${resp}"
+  assert_body_regex "${variant} ingest accepted:true" '"accepted"[[:space:]]*:[[:space:]]*true' "${resp}"
+
+  # 9. Deactivate -> 200
+  code=$(http_call POST "${base_url}/admin/plugins/audit-webhook/deactivate" "${bearer}" "" "" "${resp}")
+  assert_status "${variant} deactivate plugin" "200" "${code}" "${resp}"
+
+  # 10. Confirm unmounted after deactivate -> 404
+  code=$(http_call GET "${base_url}/p/audit-webhook/status" "" "" "" "${resp}")
+  assert_status "${variant} post-deactivate dispatch blocked" "404" "${code}" "${resp}"
+
+  # 11. Uninstall -> 200
+  code=$(http_call DELETE "${base_url}/admin/plugins/audit-webhook" "${bearer}" "" "" "${resp}")
+  assert_status "${variant} uninstall plugin" "200" "${code}" "${resp}"
+
+  # 12. Confirm removed from route table & registry -> 404 + absent from registry
+  code=$(http_call GET "${base_url}/p/audit-webhook/status" "" "" "" "${resp}")
+  assert_status "${variant} post-uninstall dispatch blocked" "404" "${code}" "${resp}"
+
+  code=$(http_call GET "${base_url}/admin/plugins" "${bearer}" "" "" "${resp}")
+  assert_status "${variant} post-uninstall GET /admin/plugins" "200" "${code}" "${resp}"
+  if grep -q '"audit-webhook"' "${resp}"; then
+    echo "  [FAIL] ${variant}: audit-webhook still present in registry after uninstall" >&2
+    return 1
+  fi
+}
+
+run_docker_variant() {
+  local variant="$1"
+  local port="$2"
+  local valid_zip="$3"
+  local work_dir="$4"
+
+  if [ "${variant}" = "php-fpm-nginx" ]; then
+    local proj="servant-smoke-fpm-$$-${port}"
+    local base_compose="./templates/php-fpm-nginx/docker-compose.yml"
+    local override_compose="${work_dir}/override.yml"
+    cat > "${override_compose}" <<EOF
+services:
+  php-fpm:
+    environment:
+      - ADMIN_TOKEN=${ADMIN_TOKEN}
+  servant-php-fpm-nginx:
+    ports:
+      - "${port}:3000"
+EOF
+    ACTIVE_COMPOSE_PROJECTS+=("${proj}|${base_compose}|${override_compose}")
+    docker compose -p "${proj}" -f "${base_compose}" -f "${override_compose}" up -d --build >/dev/null
+    if ! wait_for_health "http://127.0.0.1:${port}"; then
+      echo "  [FAIL] ${variant} failed /health check" >&2
+      return 1
+    fi
+    run_http_smoke "${variant}" "http://127.0.0.1:${port}" "${valid_zip}" "${work_dir}"
+    docker compose -p "${proj}" -f "${base_compose}" -f "${override_compose}" down -v >/dev/null 2>&1 || true
+    return 0
+  fi
+
+  local tag="servant-plugin-smoke-${variant}"
+  local cname="servant-plugin-smoke-${variant}-${port}-$$"
+  local vol="servant-plugin-vol-${variant}-${port}-$$"
+
+  docker build -q -t "${tag}" "./templates/${variant}" >/dev/null
+  docker volume create "${vol}" >/dev/null
+  ACTIVE_VOLUMES+=("${vol}")
+
+  local cid
+  cid=$(docker run -d --rm \
+    --name "${cname}" \
+    -p "${port}:3000" \
+    -e "PORT=3000" \
+    -e "ADMIN_TOKEN=${ADMIN_TOKEN}" \
+    -v "${vol}:/app/data" \
+    "${tag}")
+  ACTIVE_CONTAINERS+=("${cid}")
+
+  if ! wait_for_health "http://127.0.0.1:${port}"; then
+    echo "  [FAIL] ${variant} container failed /health check" >&2
+    return 1
+  fi
+
+  run_http_smoke "${variant}" "http://127.0.0.1:${port}" "${valid_zip}" "${work_dir}"
+
+  docker rm -f "${cid}" >/dev/null 2>&1 || true
+  docker volume rm -f "${vol}" >/dev/null 2>&1 || true
+}
+
+run_host_variant() {
+  local variant="$1"
+  local port="$2"
+  local valid_zip="$3"
+  local work_dir="$4"
+  local data_dir="${work_dir}/data"
+  mkdir -p "${data_dir}/plugins"
+
+  local pid=""
+  case "${variant}" in
+    node)
+      PORT="${port}" SERVANT_DATA_DIR="${data_dir}" ADMIN_TOKEN="${ADMIN_TOKEN}" \
+        node "./templates/node/server.mjs" >/dev/null 2>&1 &
+      pid=$!
+      ;;
+    node-fastify)
+      if [ ! -d "./templates/node-fastify/node_modules" ]; then
+        return 2
+      fi
+      PORT="${port}" SERVANT_DATA_DIR="${data_dir}" ADMIN_TOKEN="${ADMIN_TOKEN}" \
+        node "./templates/node-fastify/server.mjs" >/dev/null 2>&1 &
+      pid=$!
+      ;;
+    python)
+      if ! command -v python3 >/dev/null 2>&1; then
+        return 2
+      fi
+      PORT="${port}" SERVANT_DATA_DIR="${data_dir}" ADMIN_TOKEN="${ADMIN_TOKEN}" \
+        python3 "./templates/python/server.py" >/dev/null 2>&1 &
+      pid=$!
+      ;;
+    python-fastapi)
+      if ! command -v uvicorn >/dev/null 2>&1; then
+        return 2
+      fi
+      PORT="${port}" SERVANT_DATA_DIR="${data_dir}" ADMIN_TOKEN="${ADMIN_TOKEN}" \
+        uvicorn server:app --app-dir "./templates/python-fastapi" --host 127.0.0.1 --port "${port}" >/dev/null 2>&1 &
+      pid=$!
+      ;;
+    go)
+      if ! command -v go >/dev/null 2>&1; then
+        return 2
+      fi
+      local bin="${work_dir}/servant-go"
+      (cd "./templates/go" && CGO_ENABLED=0 go build -o "${bin}" .) >/dev/null 2>&1 || return 2
+      PORT="${port}" SERVANT_DATA_DIR="${data_dir}" ADMIN_TOKEN="${ADMIN_TOKEN}" \
+        "${bin}" >/dev/null 2>&1 &
+      pid=$!
+      ;;
+    go-fiber)
+      if ! command -v go >/dev/null 2>&1; then
+        return 2
+      fi
+      local bin="${work_dir}/servant-go-fiber"
+      (cd "./templates/go-fiber" && CGO_ENABLED=0 go build -o "${bin}" .) >/dev/null 2>&1 || return 2
+      PORT="${port}" SERVANT_DATA_DIR="${data_dir}" ADMIN_TOKEN="${ADMIN_TOKEN}" \
+        "${bin}" >/dev/null 2>&1 &
+      pid=$!
+      ;;
+    php)
+      if ! command -v php >/dev/null 2>&1; then
+        return 2
+      fi
+      PORT="${port}" SERVANT_DATA_DIR="${data_dir}" ADMIN_TOKEN="${ADMIN_TOKEN}" \
+        php -S "127.0.0.1:${port}" "./templates/php/index.php" >/dev/null 2>&1 &
+      pid=$!
+      ;;
+    php-frankenphp|php-fpm-nginx)
+      return 2
+      ;;
+  esac
+
+  ACTIVE_PIDS+=("${pid}")
+  if ! wait_for_health "http://127.0.0.1:${port}"; then
+    echo "  [FAIL] ${variant} host process failed /health check" >&2
+    kill "${pid}" >/dev/null 2>&1 || true
+    return 1
+  fi
+
+  run_http_smoke "${variant}" "http://127.0.0.1:${port}" "${valid_zip}" "${work_dir}"
+  kill "${pid}" >/dev/null 2>&1 || true
+  wait "${pid}" >/dev/null 2>&1 || true
+}
+
+echo "SERVANT Cross-Runtime Plugin Smoke Suite (variant=${VARIANT}, mode=${MODE})"
+echo "--------------------------------------------------------------------------------"
+
+PASSED=0
+SKIPPED=0
+FAILED=0
+
+for idx in "${!TARGETS[@]}"; do
+  rt="${TARGETS[$idx]}"
+  port=$((BASE_PORT + idx))
+  valid_zip=$(fixture_for_variant "${rt}")
+  work_dir=$(mktemp -d)
+  TMP_DIRS+=("${work_dir}")
+
+  if [ "${MODE}" = "docker" ]; then
+    if run_docker_variant "${rt}" "${port}" "${valid_zip}" "${work_dir}"; then
+      printf "  [PASS] %-16s (docker, 12/12 assertions passed)\n" "${rt}"
+      PASSED=$((PASSED + 1))
+    else
+      printf "  [FAIL] %-16s (docker smoke failed)\n" "${rt}" >&2
+      FAILED=$((FAILED + 1))
+    fi
+  else
+    set +e
+    run_host_variant "${rt}" "${port}" "${valid_zip}" "${work_dir}"
+    rc=$?
+    set -e
+    if [ "${rc}" -eq 0 ]; then
+      printf "  [PASS] %-16s (host, 12/12 assertions passed)\n" "${rt}"
+      PASSED=$((PASSED + 1))
+    elif [ "${rc}" -eq 2 ]; then
+      printf "  [SKIP] %-16s (requires Docker / local toolchain; run MODE=docker ./scripts/test-plugins.sh %s)\n" "${rt}" "${rt}"
+      SKIPPED=$((SKIPPED + 1))
+    else
+      printf "  [FAIL] %-16s (host smoke failed)\n" "${rt}" >&2
+      FAILED=$((FAILED + 1))
+    fi
+  fi
+done
+
+echo "--------------------------------------------------------------------------------"
+echo "Summary: ${PASSED} passed, ${SKIPPED} skipped, ${FAILED} failed"
+
+if [ "${FAILED}" -gt 0 ]; then
+  exit 1
+fi
+if [ "${PASSED}" -eq 0 ]; then
+  echo "No target variants were executed on this host. Run with Docker enabled." >&2
+  exit 1
+fi

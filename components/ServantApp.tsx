@@ -8,6 +8,7 @@ import TopBar from './TopBar';
 import TemplatesView from './TemplatesView';
 import BenchmarkView from './BenchmarkView';
 import CoolifyView from './CoolifyView';
+import PluginTesterView from './PluginTesterView';
 import DocsPlanView from './DocsPlanView';
 import {
   auth,
@@ -42,6 +43,7 @@ const DEFAULT_COOLIFY_OPTIONS: CoolifyConfigOptions = {
   port: 3000,
   enableHealthcheck: true,
   enableResourceLimits: true,
+  enablePluginVolume: true,
   domain: '',
   restartPolicy: 'unless-stopped',
   tier: 'stdlib',
@@ -509,7 +511,11 @@ export default function ServantApp() {
                 />
               )}
 
-              {activeSection === 'docs' && <DocsPlanView />}
+              {activeSection === 'plugins' && <PluginTesterView />}
+
+              {activeSection === 'docs' && (
+                <DocsPlanView onOpenPluginTester={() => setActiveSection('plugins')} />
+              )}
             </motion.div>
           </AnimatePresence>
         </main>

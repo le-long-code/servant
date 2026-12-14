@@ -98,6 +98,7 @@ export interface CoolifyConfigOptions {
   port: number;
   enableHealthcheck: boolean;
   enableResourceLimits: boolean;
+  enablePluginVolume?: boolean;
   domain: string;
   restartPolicy: 'unless-stopped' | 'always' | 'on-failure';
   tier?: TemplateTier;

@@ -18,7 +18,11 @@ const RUNTIME_FILTERS: { id: RuntimeId | 'all'; label: string }[] = [
   { id: 'php', label: 'PHP 8.6' },
 ];
 
-export default function PluginEcosystemDocs() {
+interface PluginEcosystemDocsProps {
+  onOpenPluginTester?: () => void;
+}
+
+export default function PluginEcosystemDocs({ onOpenPluginTester }: PluginEcosystemDocsProps) {
   const [runtimeFilter, setRuntimeFilter] = useState<RuntimeId | 'all'>('all');
   const [copiedManifest, setCopiedManifest] = useState(false);
 
@@ -38,17 +42,28 @@ export default function PluginEcosystemDocs() {
     <div className="space-y-10">
       {/* Section 1: Common Framework & Security Contract */}
       <section className="space-y-5">
-        <div className="space-y-1.5 max-w-3xl">
-          <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-700">
-            <Layers className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Common Cross-Runtime Architecture</span>
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div className="space-y-1.5 max-w-3xl">
+            <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-700">
+              <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Common Cross-Runtime Architecture</span>
+            </div>
+            <h2 className="text-lg font-semibold text-slate-900">
+              01. Unified Admin ZIP Plugin Contract &amp; Catch-All Dispatcher
+            </h2>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              To allow admins to upload a <code className="font-mono text-xs bg-slate-100 px-1.5 py-0.5 rounded">.zip</code> archive, activate, deactivate, and uninstall plugins across every SERVANT template, each server exposes the same control-plane endpoints and mounts a single <code className="font-mono text-xs bg-slate-100 px-1.5 py-0.5 rounded">/p/:pluginId/*</code> catch-all dispatcher instead of mutating static router trees after boot.
+            </p>
           </div>
-          <h2 className="text-lg font-semibold text-slate-900">
-            01. Unified Admin ZIP Plugin Contract &amp; Catch-All Dispatcher
-          </h2>
-          <p className="text-sm text-slate-600 leading-relaxed">
-            To allow admins to upload a <code className="font-mono text-xs bg-slate-100 px-1.5 py-0.5 rounded">.zip</code> archive, activate, deactivate, and uninstall plugins across every SERVANT template, each server exposes the same control-plane endpoints and mounts a single <code className="font-mono text-xs bg-slate-100 px-1.5 py-0.5 rounded">/p/:pluginId/*</code> catch-all dispatcher instead of mutating static router trees after boot.
-          </p>
+          {onOpenPluginTester && (
+            <button
+              type="button"
+              onClick={onOpenPluginTester}
+              className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0"
+            >
+              Open Interactive Plugin Tester
+            </button>
+          )}
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">

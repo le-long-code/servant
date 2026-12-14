@@ -3,6 +3,7 @@
 import React from 'react';
 import {
   BarChart3,
+  Blocks,
   BookOpen,
   Code2,
   Container,
@@ -10,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 
-export type NavSection = 'templates' | 'benchmark' | 'coolify' | 'docs';
+export type NavSection = 'templates' | 'benchmark' | 'coolify' | 'plugins' | 'docs';
 
 interface SidebarNavProps {
   activeSection: NavSection;
@@ -42,6 +43,12 @@ const NAV_ITEMS: {
     label: 'Coolify Deploy',
     sublabel: 'Compose & cost studio',
     icon: Container,
+  },
+  {
+    id: 'plugins',
+    label: 'Plugin Tester',
+    sublabel: 'ZIP upload & /p/:id probe',
+    icon: Blocks,
   },
   {
     id: 'docs',

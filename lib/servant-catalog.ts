@@ -1404,8 +1404,11 @@ export function generateCoolifyCompose(options: CoolifyConfigOptions): string {
   const tier: TemplateTier = options.tier ?? 'stdlib';
   const phpProdVariant: PhpProductionVariant =
     options.phpProductionVariant ?? 'php-frankenphp';
+  const enablePluginVolume = Boolean(options.enablePluginVolume);
+  const useSharedVolumeName = runtimes.length === 1;
 
   const lines: string[] = ['services:'];
+  const declaredVolumes: string[] = [];
 
   for (const rt of runtimes) {
     const variantId = resolveVariantId(rt, tier, phpProdVariant);
@@ -1415,11 +1418,21 @@ export function generateCoolifyCompose(options: CoolifyConfigOptions): string {
       const fpmCpu = profile.productionCpuCap['php-fpm-nginx'].sidecarFpm ?? '0.50';
       const nginxMem = profile.productionMemoryCap['php-fpm-nginx'].sidecarNginx ?? '64M';
       const nginxCpu = profile.productionCpuCap['php-fpm-nginx'].sidecarNginx ?? '0.25';
+      const phpVolumeName = useSharedVolumeName ? 'servant_data' : 'servant_php_fpm_data';
+      if (enablePluginVolume) {
+        declaredVolumes.push(phpVolumeName);
+      }
 
       lines.push('  servant-php-fpm:');
       lines.push('    build:');
       lines.push('      context: ./templates/php-fpm-nginx');
       lines.push('      dockerfile: Dockerfile');
+      if (enablePluginVolume) {
+        lines.push('    environment:');
+        lines.push('      - ADMIN_TOKEN=${ADMIN_TOKEN:-}');
+        lines.push('    volumes:');
+        lines.push(`      - ${phpVolumeName}:/app/data`);
+      }
       lines.push(`    restart: ${options.restartPolicy}`);
       if (options.enableResourceLimits) {
         lines.push('    deploy:');
@@ -1444,6 +1457,10 @@ export function generateCoolifyCompose(options: CoolifyConfigOptions): string {
       lines.push('      dockerfile: Dockerfile.nginx');
       lines.push('    depends_on:');
       lines.push('      - servant-php-fpm');
+      if (enablePluginVolume) {
+        lines.push('    volumes:');
+        lines.push(`      - ${phpVolumeName}:/app/data:ro`);
+      }
       lines.push('    expose:');
       lines.push(`      - "${port}"`);
       lines.push(`    restart: ${options.restartPolicy}`);
@@ -1484,6 +1501,13 @@ export function generateCoolifyCompose(options: CoolifyConfigOptions): string {
 
     const isProd = tier === 'production';
     const serviceName = `servant-${variantId}`;
+    const volumeName = useSharedVolumeName
+      ? 'servant_data'
+      : `servant_${variantId.replace(/-/g, '_')}_data`;
+    if (enablePluginVolume) {
+      declaredVolumes.push(volumeName);
+    }
+
     const memLimit = isProd
       ? profile.productionMemoryCap[variantId as Exclude<VariantId, RuntimeId>].total
       : profile.memoryCap[rt];
@@ -1502,6 +1526,11 @@ export function generateCoolifyCompose(options: CoolifyConfigOptions): string {
     }
     if (rt === 'python') {
       lines.push('      - PYTHONUNBUFFERED=1');
+    }
+    if (enablePluginVolume) {
+      lines.push('      - ADMIN_TOKEN=${ADMIN_TOKEN:-}');
+      lines.push('    volumes:');
+      lines.push(`      - ${volumeName}:/app/data`);
     }
     lines.push('    expose:');
     lines.push(`      - "${port}"`);
@@ -1539,6 +1568,14 @@ export function generateCoolifyCompose(options: CoolifyConfigOptions): string {
       lines.push('      timeout: 3s');
       lines.push('      retries: 3');
       lines.push('      start_period: 5s');
+    }
+  }
+
+  if (enablePluginVolume && declaredVolumes.length > 0) {
+    lines.push('');
+    lines.push('volumes:');
+    for (const vol of declaredVolumes) {
+      lines.push(`  ${vol}:`);
     }
   }
 
@@ -1924,16 +1961,16 @@ export function getAgilePlan(): AgileSprintStep[] {
     {
       sprint: 'Sprint 6 (V2.2)',
       title: 'Common Framework & Admin ZIP Plugin Ecosystem Across All Templates',
-      mode: 'Plan',
+      mode: 'Build',
       recommendedModel: 'Gemini 2.5 Pro',
-      status: 'Planned',
+      status: 'Complete',
       deliverables: [
-        'Unified /admin/plugins/* upload, activate, deactivate, uninstall & /p/:pluginId/* catch-all dispatcher',
+        'Unified /admin/plugins/* upload, activate, deactivate, uninstall & /p/:pluginId/* catch-all dispatcher across all 9 variants',
         'Zip Slip / zip-bomb validation + /app/data persistent volume mounts in templates/* Dockerfiles and Compose',
         'Language-specific loaders: wazero WASM (Go), worker_threads (Node), zipfile/importlib (Python), ZipArchive + closures (PHP)',
+        'SERVANT Studio interactive Admin Plugin Manager tester, Coolify /app/data volume toggle, and scripts/test-plugins.sh smoke suite',
       ],
-      aiStudioPrompt:
-        'Plan the 6-conversation rollout of the common plugin framework across templates/node, templates/python, templates/go, and templates/php following docs/PLUGIN_ECOSYSTEM.md and docs/AGILE_PLAN.md.',
+      aiStudioPrompt: 'Completed in V2.2.',
     },
   ];
 }

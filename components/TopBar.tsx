@@ -19,6 +19,7 @@ const SECTION_TITLES: Record<NavSection, string> = {
   templates: 'Runtime Templates',
   benchmark: 'Benchmark Lab',
   coolify: 'Coolify Compose Studio',
+  plugins: 'Admin Plugin Tester',
   docs: 'Documentation & Agile Plan',
 };
 

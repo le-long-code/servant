@@ -145,6 +145,7 @@ test('generateCoolifyCompose omits optional sections when disabled', () => {
     port: 3000,
     enableHealthcheck: false,
     enableResourceLimits: false,
+    enablePluginVolume: false,
     domain: '',
     restartPolicy: 'always',
   });
@@ -154,6 +155,56 @@ test('generateCoolifyCompose omits optional sections when disabled', () => {
   assert.doesNotMatch(yaml, /healthcheck:/);
   assert.doesNotMatch(yaml, /deploy:/);
   assert.doesNotMatch(yaml, /traefik\.enable/);
+  assert.doesNotMatch(yaml, /ADMIN_TOKEN/);
+  assert.doesNotMatch(yaml, /\/app\/data/);
+});
+
+test('generateCoolifyCompose emits persistent /app/data volumes and ADMIN_TOKEN when enablePluginVolume is true', () => {
+  const singleNodeYaml = generateCoolifyCompose({
+    selectedRuntimes: ['node'],
+    useCase: 'balanced-api',
+    port: 3000,
+    enableHealthcheck: true,
+    enableResourceLimits: true,
+    enablePluginVolume: true,
+    domain: '',
+    restartPolicy: 'unless-stopped',
+    tier: 'production',
+  });
+  assert.match(singleNodeYaml, /- ADMIN_TOKEN=\$\{ADMIN_TOKEN:-\}/);
+  assert.match(singleNodeYaml, /- servant_data:\/app\/data/);
+  assert.match(singleNodeYaml, /\nvolumes:\n {2}servant_data:/);
+
+  const sidecarPhpYaml = generateCoolifyCompose({
+    selectedRuntimes: ['php'],
+    useCase: 'balanced-api',
+    port: 3000,
+    enableHealthcheck: true,
+    enableResourceLimits: true,
+    enablePluginVolume: true,
+    domain: '',
+    restartPolicy: 'unless-stopped',
+    tier: 'production',
+    phpProductionVariant: 'php-fpm-nginx',
+  });
+  assert.match(sidecarPhpYaml, /- ADMIN_TOKEN=\$\{ADMIN_TOKEN:-\}/);
+  assert.match(sidecarPhpYaml, /- servant_data:\/app\/data\n/);
+  assert.match(sidecarPhpYaml, /- servant_data:\/app\/data:ro\n/);
+  assert.match(sidecarPhpYaml, /\nvolumes:\n {2}servant_data:/);
+
+  const multiYaml = generateCoolifyCompose({
+    selectedRuntimes: ['node', 'go'],
+    useCase: 'multi-runtime-stack',
+    port: 3000,
+    enableHealthcheck: false,
+    enableResourceLimits: false,
+    enablePluginVolume: true,
+    domain: '',
+    restartPolicy: 'unless-stopped',
+  });
+  assert.match(multiYaml, /- servant_node_data:\/app\/data/);
+  assert.match(multiYaml, /- servant_go_data:\/app\/data/);
+  assert.match(multiYaml, /\nvolumes:\n {2}servant_node_data:\n {2}servant_go_data:/);
 });
 
 test('rankBenchmarks orders stdlib and production variants correctly across all metrics', () => {

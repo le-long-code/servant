@@ -13,6 +13,7 @@ import {
   Save,
   Server,
 } from 'lucide-react';
+import { LANGUAGE_PLUGIN_SPECS } from '@/lib/plugin-ecosystem';
 import { getVariantTemplate, rankBenchmarks } from '@/lib/servant-catalog';
 import {
   evaluateRunRegressions,
@@ -695,6 +696,61 @@ export default function BenchmarkView({
               </div>
             ))}
           </div>
+        </div>
+      </section>
+
+      <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">
+              Plugin Runtime Overhead (Minimal Baseline vs. Plugin-Enabled)
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Measured image, ZIP parser, and active plugin isolate deltas added when mounting <code className="font-mono">/app/data</code> and <code className="font-mono">/admin/plugins/*</code> across all 9 variants.
+            </p>
+          </div>
+          <span className="font-mono text-xs text-slate-600 bg-slate-100 px-2.5 py-1 rounded">
+            VARIANT=all ./scripts/test-plugins.sh
+          </span>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-600">
+                <th className="py-2.5 px-5">Language &amp; Variants</th>
+                <th className="py-2.5 px-4">ZIP Extraction</th>
+                <th className="py-2.5 px-4">Isolate &amp; Unload</th>
+                <th className="py-2.5 px-4">Image &amp; Memory Delta</th>
+                <th className="py-2.5 px-5">Router Dispatcher</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 text-xs">
+              {LANGUAGE_PLUGIN_SPECS.map((spec) => (
+                <tr key={spec.runtimeId} className="hover:bg-slate-50/80 transition-colors">
+                  <td className="py-3 px-5">
+                    <div className="font-semibold text-slate-900">{spec.languageName}</div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      {spec.variantsCovered.join(' · ')}
+                    </div>
+                  </td>
+                  <td className="py-3 px-4 font-mono text-slate-700 whitespace-nowrap">
+                    {spec.zipSupport.label}
+                  </td>
+                  <td className="py-3 px-4 text-slate-700">
+                    <span className="font-semibold text-slate-900">{spec.unloadBehavior.rating}</span>
+                    <span className="text-slate-500"> · {spec.isolationLevel.rating} isolation</span>
+                  </td>
+                  <td className="py-3 px-4 font-mono text-slate-800 tabular-nums">
+                    {spec.imageAndMemoryDelta}
+                  </td>
+                  <td className="py-3 px-5 text-slate-600">
+                    {spec.recommendedPattern}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </section>
 

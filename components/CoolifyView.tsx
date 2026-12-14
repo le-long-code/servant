@@ -376,6 +376,25 @@ export default function CoolifyView({
                 className="h-4 w-4 rounded border-slate-300 text-blue-600"
               />
             </label>
+            <div className="pt-1 space-y-1">
+              <label className="flex items-center justify-between gap-3 text-sm text-slate-700 cursor-pointer">
+                <span>Mount Persistent /app/data Volume &amp; ADMIN_TOKEN</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(options.enablePluginVolume)}
+                  onChange={(e) =>
+                    onChangeOptions({
+                      ...options,
+                      enablePluginVolume: e.target.checked,
+                    })
+                  }
+                  className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                />
+              </label>
+              <p className="text-xs text-slate-500">
+                Persists <code className="font-mono text-slate-700">/app/data/plugins</code> &amp; <code className="font-mono text-slate-700">registry.json</code> across redeploys (mounts <code className="font-mono text-slate-700">:ro</code> on Nginx sidecars) and injects <code className="font-mono text-slate-700">ADMIN_TOKEN</code>.
+              </p>
+            </div>
           </div>
         </div>
 
@@ -526,6 +545,11 @@ export default function CoolifyView({
                 <code className="font-mono text-slate-800">{options.port}</code>{' '}
                 so Traefik routes HTTPS traffic without host port conflicts.
               </li>
+              {options.enablePluginVolume && (
+                <li>
+                  Set <code className="font-mono text-slate-800">ADMIN_TOKEN</code> in Coolify Environment Variables so <code className="font-mono text-slate-800">/admin/plugins/*</code> accepts Bearer auth and persists uploaded plugins inside the named <code className="font-mono text-slate-800">/app/data</code> volume.
+                </li>
+              )}
             </ol>
           </div>
         </div>

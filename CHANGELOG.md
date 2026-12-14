@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.2.0] - 2026-12-14
+
+### Added
+- **Cross-Runtime Dynamic ZIP Plugin Ecosystem (All 9 Templates)**:
+  - Unified `manifest.json` v1 contract, SHA-256 checksum verification, atomic `/app/data/registry.json` persistence, constant-time Bearer `ADMIN_TOKEN` authentication, Zip Slip/symlink/archive-bomb validation, and `/p/:pluginId/*` catch-all dispatcher across `node`, `node-fastify`, `python`, `python-fastapi`, `go`, `go-fiber`, `php`, `php-frankenphp`, and `php-fpm-nginx`.
+  - **Node.js 26 + Fastify 5**: `fflate` extraction + isolated `node:worker_threads` runtime with `worker.terminate()` heap cleanup.
+  - **Python 3.15 + FastAPI/Uvicorn**: Stdlib `zipfile` + `importlib.util` loader with `sys.modules`/`gc.collect()` cleanup and `registry.json` mtime sync across Uvicorn workers.
+  - **Go 1.27 + Fiber v2**: Stdlib `archive/zip` + `tetratelabs/wazero` WASM isolation (`CGO_ENABLED=0` static Alpine build) with deterministic `mod.Close(ctx)` unload.
+  - **PHP 8.6 (CLI, FrankenPHP Worker, PHP-FPM + Nginx)**: `ext-zip` (`ZipArchive`), closure-returning entrypoints (`Cannot redeclare` safety), `opcache_invalidate()`, FrankenPHP worker exit on registry revision bump, and shared `servant_data:/app/data` (`:ro` Nginx) Compose volume.
+- **SERVANT Studio Plugin Workbench & Coolify Volume Toggle**:
+  - Added `/api/plugins/sandbox` and **Admin Plugin Manager Tester** view (`PluginTesterView`) supporting live Node/Fastify/Python host testing, all 13 contract ZIP fixtures, local `.zip` upload & central-directory inspection, custom plugin ZIP packing, auth failure simulation (`401`), and a 12-step smoke suite.
+  - Added **"Mount Persistent `/app/data` Volume & `ADMIN_TOKEN`"** toggle in Coolify Compose Studio (`generateCoolifyCompose`).
+- **End-to-End Cross-Runtime Smoke CLI**:
+  - Added `scripts/test-plugins.sh` supporting Docker (all 9 templates including 2-container `php-fpm-nginx`) and host execution modes.
+
 ## [1.0.0] - 2026-12-12
 
 ### Added

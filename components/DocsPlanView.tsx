@@ -23,7 +23,11 @@ interface RepoDocItem {
 
 type DocsTab = 'recommendations' | 'plugins' | 'agile' | 'repo';
 
-export default function DocsPlanView() {
+interface DocsPlanViewProps {
+  onOpenPluginTester?: () => void;
+}
+
+export default function DocsPlanView({ onOpenPluginTester }: DocsPlanViewProps) {
   const [activeTab, setActiveTab] = useState<DocsTab>('recommendations');
   const [costTier, setCostTier] = useState<TemplateTier>('stdlib');
   const [docs, setDocs] = useState<RepoDocItem[]>([]);
@@ -156,7 +160,9 @@ export default function DocsPlanView() {
         </div>
       </section>
 
-      {activeTab === 'plugins' && <PluginEcosystemDocs />}
+      {activeTab === 'plugins' && (
+        <PluginEcosystemDocs onOpenPluginTester={onOpenPluginTester} />
+      )}
 
       {activeTab === 'recommendations' && (
         <section className="space-y-10">

@@ -23,7 +23,7 @@ SERVANT is structured into focused, **single-conversation sprints** designed for
 | **Sprint 3 (V1.2)** | Cloud SQL (PostgreSQL) benchmark history, Firebase Auth, >10% regression flags, PR Markdown exporter, and Coolify webhook audit log | `Plan` + `Build` | Gemini 2.5 Pro | Complete |
 | **Sprint 4 (V2.0)** | Agent-native CLI & MCP discovery endpoint (`/api/templates`) + downloadable ZIP stack exporter | `Build` | Gemini 2.5 Flash | Next |
 | **Sprint 5 (V2.1)** | Multi-region Coolify probe runner webhook + GitHub PR benchmark exporter | `Build` | Gemini 2.5 Flash | Planned |
-| **Sprint 6 (V2.2)** | Common Framework & Dynamic ZIP Plugin System (`manifest.json`, `/admin/plugins/*`, `wazero` / `worker_threads` / `importlib` / `ZipArchive`) | `Plan` + `Build` | Gemini 2.5 Pro | Planned |
+| **Sprint 6 (V2.2)** | Common Framework & Dynamic ZIP Plugin System (`manifest.json`, `/admin/plugins/*`, `wazero` / `worker_threads` / `importlib` / `ZipArchive`) | `Plan` + `Build` | Gemini 2.5 Pro | Complete |
 
 ---
 
