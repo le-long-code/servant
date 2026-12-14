@@ -414,6 +414,107 @@ export default function DocsPlanView({ onOpenPluginTester }: DocsPlanViewProps) 
 
       {activeTab === 'agile' && (
         <section className="space-y-10">
+          <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-3.5 bg-slate-50/70">
+              <div className="space-y-0.5">
+                <h2 className="text-sm sm:text-base font-semibold text-slate-900">
+                  Google AI Studio Model Selection Guide (Gemini 4 &amp; Gemini 3.x)
+                </h2>
+                <p className="text-xs text-slate-600">
+                  Updated for <span className="font-mono text-slate-800">@google/genai ^3.9.0</span> — active flagship, coding, fast-thinking, and specialized Google AI Studio endpoints.
+                </p>
+              </div>
+              <span className="font-mono text-xs font-semibold text-blue-700 whitespace-nowrap shrink-0">
+                SDK v3.9.0
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 text-xs font-semibold text-slate-600">
+                    <th className="py-2.5 px-5">Model</th>
+                    <th className="py-2.5 px-4">API Model ID</th>
+                    <th className="py-2.5 px-4">AI Studio Mode</th>
+                    <th className="py-2.5 px-5">Best Fit in SERVANT</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-xs">
+                  <tr className="h-10">
+                    <td className="py-2.5 px-5 font-semibold text-slate-900 whitespace-nowrap">
+                      Gemini 4 Carbon
+                    </td>
+                    <td className="py-2.5 px-4 font-mono text-blue-700 whitespace-nowrap">
+                      gemini-4-carbon
+                    </td>
+                    <td className="py-2.5 px-4 font-mono text-slate-700 whitespace-nowrap">
+                      Plan
+                    </td>
+                    <td className="py-2.5 px-5 text-slate-600">
+                      Deep architectural design, cross-runtime contracts, root-cause debugging &amp; security auditing.
+                    </td>
+                  </tr>
+                  <tr className="h-10">
+                    <td className="py-2.5 px-5 font-semibold text-slate-900 whitespace-nowrap">
+                      Gemini 4 Neon
+                    </td>
+                    <td className="py-2.5 px-4 font-mono text-blue-700 whitespace-nowrap">
+                      gemini-4-neon
+                    </td>
+                    <td className="py-2.5 px-4 font-mono text-slate-700 whitespace-nowrap">
+                      Build
+                    </td>
+                    <td className="py-2.5 px-5 text-slate-600">
+                      Complex systems coding: Go wazero WASM, Node worker_threads, FrankenPHP ZTS &amp; Cloud SQL/Auth.
+                    </td>
+                  </tr>
+                  <tr className="h-10">
+                    <td className="py-2.5 px-5 font-semibold text-slate-900 whitespace-nowrap">
+                      Gemini 4 Hydrogen
+                    </td>
+                    <td className="py-2.5 px-4 font-mono text-blue-700 whitespace-nowrap">
+                      gemini-4-hydrogen
+                    </td>
+                    <td className="py-2.5 px-4 font-mono text-slate-700 whitespace-nowrap">
+                      Build / Plan
+                    </td>
+                    <td className="py-2.5 px-5 text-slate-600">
+                      Fast default model (LOW–XHIGH thinking) for Python/API slices, UI views &amp; release reviews.
+                    </td>
+                  </tr>
+                  <tr className="h-10">
+                    <td className="py-2.5 px-5 font-semibold text-slate-900 whitespace-nowrap">
+                      Gemini 3.5 Flash Lite
+                    </td>
+                    <td className="py-2.5 px-4 font-mono text-blue-700 whitespace-nowrap">
+                      gemini-3.5-flash-lite
+                    </td>
+                    <td className="py-2.5 px-4 font-mono text-slate-700 whitespace-nowrap">
+                      Build
+                    </td>
+                    <td className="py-2.5 px-5 text-slate-600">
+                      Ultra-low-latency classification and minimal-thinking fast paths (ThinkingLevel.MINIMAL).
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div className="border-t border-slate-100 bg-slate-50/50 px-5 py-3 text-xs text-slate-600 leading-relaxed">
+              <strong className="font-semibold text-slate-800">
+                Specialized Endpoints:
+              </strong>{' '}
+              Decisions <span className="font-mono text-slate-800">gemini-decision-1</span> · Agents{' '}
+              <span className="font-mono text-slate-800">antigravity-preview-09-2026</span> /{' '}
+              <span className="font-mono text-slate-800">deep-research-preview-04-2026</span> · Multimodal{' '}
+              <span className="font-mono text-slate-800">gemini-nano-banana-3</span>,{' '}
+              <span className="font-mono text-slate-800">gemini-omni-1.2-flash</span>,{' '}
+              <span className="font-mono text-slate-800">genie-4</span>,{' '}
+              <span className="font-mono text-slate-800">gemini-4-live</span>,{' '}
+              <span className="font-mono text-slate-800">gemini-3.8-flash-tts</span>,{' '}
+              <span className="font-mono text-slate-800">lyria-3-pro-preview</span>,{' '}
+              <span className="font-mono text-slate-800">gemini-embedding-2</span>.
+            </div>
+          </div>
+
           <div className="space-y-5">
             <div className="space-y-1.5 max-w-3xl">
               <h2 className="text-lg font-semibold text-slate-900">

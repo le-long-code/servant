@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.1] - 2026-12-14
+
+### Changed
+- **Google AI Studio Models & SDK Upgrade**:
+  - Upgraded `@google/genai` dependency in `package.json` to `^3.9.0`.
+  - Updated all sprint prompts, conversation handoffs, `docs/AGILE_PLAN.md`, and **Docs & Agile Plan** model references from legacy Gemini 2.5 models to the latest Google AI Studio lineup (**Gemini 4 Carbon** `gemini-4-carbon`, **Gemini 4 Neon** `gemini-4-neon`, **Gemini 4 Hydrogen** `gemini-4-hydrogen`, **Gemini 3.5 Flash Lite** `gemini-3.5-flash-lite`, plus specialized Interactions/Decisions/Live/Multimodal endpoints).
+
 ## [2.2.0] - 2026-12-14
 
 ### Added

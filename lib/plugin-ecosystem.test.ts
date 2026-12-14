@@ -59,7 +59,7 @@ test('plugin documentation file exists on disk and agile conversation playbook d
   const plan = getAgilePlan();
   assert.equal(plan.length, 6);
   for (const step of plan) {
-    assert.ok(step.recommendedModel.length > 0, `${step.sprint} missing recommendedModel`);
+    assert.ok(step.recommendedModel.startsWith('Gemini 4 '), `${step.sprint} should target Gemini 4`);
   }
 
   const conversations = getPluginConversationPlan();
@@ -67,9 +67,9 @@ test('plugin documentation file exists on disk and agile conversation playbook d
   conversations.forEach((conv, idx) => {
     assert.equal(conv.stepNumber, idx + 1);
     assert.ok(conv.mode === 'Plan' || conv.mode === 'Build');
-    assert.ok(conv.recommendedModel.startsWith('Gemini '));
+    assert.ok(conv.recommendedModel.startsWith('Gemini 4 '));
     assert.ok(conv.nextConversationMode === 'Plan' || conv.nextConversationMode === 'Build');
-    assert.ok(conv.nextConversationModel.startsWith('Gemini '));
+    assert.ok(conv.nextConversationModel.startsWith('Gemini 4 '));
     assert.ok(conv.nextConversationPrompt.length > 40);
     assert.ok(conv.deliverables.length >= 2);
     assert.ok(conv.acceptanceCriteria.length >= 2);
