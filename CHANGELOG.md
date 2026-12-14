@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.2.2] - 2026-12-14
+
+### Fixed & Hardened
+- **Root Coolify Compose Persistence & `ADMIN_TOKEN` Hardening**:
+  - Updated `docker-compose.coolify.yml` and `docker-compose.production.coolify.yml` to mount isolated per-service `/app/data` named volumes (`servant_<variant>_data:/app/data`), pass fail-closed `ADMIN_TOKEN=${ADMIN_TOKEN:-}`, include `/health` checks across all stdlib services, and align Go WASM memory limits (`64M` for `servant-go`, `96M` for `servant-go-fiber`).
+  - Added a `php-fpm` network alias on `servant-php-fpm` and shared `rw`/`ro` volume mounts in `docker-compose.production.coolify.yml` so `templates/php-fpm-nginx/nginx.conf` (`fastcgi_pass php-fpm:9000;`) resolves cleanly.
+  - Added `ADMIN_TOKEN=` placeholder to `.env.example`.
+
+### Added
+- **V2.2 Release Checklist & V2.3 Backlog (`docs/RELEASE_V2.2.md`)**:
+  - Published the 9-template verification matrix (live `node` / `node-fastify` / `python` host smoke + unit suites and Docker-gated sign-off commands for the remaining 6 variants), Coolify hardening checklist, and prioritized V2.3 Security Audit & DX Backlog.
+  - Updated `docs/COOLIFY_DEPLOY.md`, `docs/PLUGIN_ECOSYSTEM.md`, `docs/AGILE_PLAN.md` (Sprint 7 V2.3 roadmap), and `README.md`.
+
 ## [2.2.1] - 2026-12-14
 
 ### Changed

@@ -6,6 +6,9 @@ services:
     environment:
       - PORT=3000
       - NODE_ENV=production
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
+    volumes:
+      - servant_node_data:/app/data
     expose:
       - "3000"
     restart: unless-stopped
@@ -14,6 +17,12 @@ services:
         limits:
           memory: 128M
           cpus: "0.50"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
 
   servant-python:
     build:
@@ -22,6 +31,9 @@ services:
     environment:
       - PORT=3000
       - PYTHONUNBUFFERED=1
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
+    volumes:
+      - servant_python_data:/app/data
     expose:
       - "3000"
     restart: unless-stopped
@@ -30,6 +42,12 @@ services:
         limits:
           memory: 128M
           cpus: "0.50"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3000/health')"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
 
   servant-go:
     build:
@@ -37,14 +55,23 @@ services:
       dockerfile: Dockerfile
     environment:
       - PORT=3000
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
+    volumes:
+      - servant_go_data:/app/data
     expose:
       - "3000"
     restart: unless-stopped
     deploy:
       resources:
         limits:
-          memory: 32M
+          memory: 64M
           cpus: "0.25"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 3s
 
   servant-php:
     build:
@@ -52,6 +79,9 @@ services:
       dockerfile: Dockerfile
     environment:
       - PORT=3000
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
+    volumes:
+      - servant_php_data:/app/data
     expose:
       - "3000"
     restart: unless-stopped
@@ -60,3 +90,15 @@ services:
         limits:
           memory: 64M
           cpus: "0.50"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  servant_node_data:
+  servant_python_data:
+  servant_go_data:
+  servant_php_data:

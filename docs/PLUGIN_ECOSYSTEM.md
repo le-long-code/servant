@@ -67,7 +67,7 @@ Each SERVANT server implements `docs/plugin-contract/openapi.json` alongside `/`
 
 ### 1.4 Container & Persistence Updates for All 9 SERVANT `templates/*`
 
-All 9 SERVANT Dockerfiles pre-create `/app/data/plugins` owned by their unprivileged runtime user and all 9 `docker-compose.yml` stacks mount `servant_data:/app/data` with `ADMIN_TOKEN=${ADMIN_TOKEN:-}`:
+All 9 SERVANT Dockerfiles pre-create `/app/data/plugins` owned by their unprivileged runtime user, all 9 standalone `templates/*/docker-compose.yml` stacks mount `servant_data:/app/data` with `ADMIN_TOKEN=${ADMIN_TOKEN:-}`, and both root multi-runtime Coolify Compose files (`docker-compose.coolify.yml`, `docker-compose.production.coolify.yml`) mount isolated per-service named volumes (`servant_<variant>_data:/app/data`) so runtimes never share or overwrite each other's `registry.json`:
 
 | Templates | Runtime User | `/app/data` Ownership & Mount |
 | :--- | :--- | :--- |
@@ -79,6 +79,7 @@ All 9 SERVANT Dockerfiles pre-create `/app/data/plugins` owned by their unprivil
 | `php-fpm-nginx` | `www-data` (FPM workers) + Nginx | `chown -R www-data:www-data /app/data` · `php-fpm` rw / `nginx` `:ro` |
 
 4. **Boot-Time Hydration:** On server startup, read `/app/data/registry.json` and auto-activate every plugin whose persisted status is `active`.
+5. **Release Verification & Hardening:** See [V2.2 Release Checklist & V2.3 Backlog](./RELEASE_V2.2.md) for the 9-template verification matrix and next-sprint security hardening items.
 
 ---
 

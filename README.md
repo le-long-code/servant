@@ -45,9 +45,18 @@ VARIANT=all REQUESTS=200 ./scripts/benchmark.sh
 1. Create a new **Docker Compose** resource in Coolify pointing to this repository.
 2. Set the Compose path to `docker-compose.coolify.yml` (Stdlib), `docker-compose.production.coolify.yml` (Production), or any individual `templates/<variant>/docker-compose.yml`.
 3. Map your domain in Coolify to port `3000` (for `php-fpm-nginx`, bind the domain to `servant-php-fpm-nginx`).
+4. Set `ADMIN_TOKEN` in Coolify Environment Variables to unlock `/admin/plugins/*` (endpoints fail closed with HTTP `503` when unset).
+
+### 4. Run Plugin Lifecycle Smoke Checks
+
+```bash
+chmod +x ./scripts/test-plugins.sh
+VARIANT=all ./scripts/test-plugins.sh
+```
 
 ## Documentation Index
 
+- [V2.2 Final Release Checklist & V2.3 Backlog](./docs/RELEASE_V2.2.md)
 - [Common Framework & Dynamic ZIP Plugin Ecosystem](./docs/PLUGIN_ECOSYSTEM.md)
 - [Agile Implementation Plan (AI Studio Optimized)](./docs/AGILE_PLAN.md)
 - [Architecture Decisions & Recommendations (Pros/Cons)](./docs/ARCHITECTURE_DECISIONS.md)

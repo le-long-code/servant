@@ -29,7 +29,8 @@ SERVANT is structured into focused, **single-conversation sprints** designed for
 | **Sprint 3 (V1.2)** | Cloud SQL (PostgreSQL) benchmark history, Firebase Auth, >10% regression flags, PR Markdown exporter, and Coolify webhook audit log | `Plan` + `Build` | Gemini 4 Carbon (`gemini-4-carbon`) | Complete |
 | **Sprint 4 (V2.0)** | Agent-native CLI & MCP discovery endpoint (`/api/templates`) + downloadable ZIP stack exporter | `Build` | Gemini 4 Hydrogen (`gemini-4-hydrogen`) | Next |
 | **Sprint 5 (V2.1)** | Multi-region Coolify probe runner webhook + GitHub PR benchmark exporter | `Build` | Gemini 4 Hydrogen (`gemini-4-hydrogen`) | Planned |
-| **Sprint 6 (V2.2)** | Common Framework & Dynamic ZIP Plugin System (`manifest.json`, `/admin/plugins/*`, `wazero` / `worker_threads` / `importlib` / `ZipArchive`) | `Plan` + `Build` | Gemini 4 Neon (`gemini-4-neon`) | Complete |
+| **Sprint 6 (V2.2)** | Common Framework & Dynamic ZIP Plugin System (`manifest.json`, `/admin/plugins/*`, `wazero` / `worker_threads` / `importlib` / `ZipArchive`) + Coolify hardening & release checklist | `Plan` + `Build` | Gemini 4 Neon (`gemini-4-neon`) | Complete |
+| **Sprint 7 (V2.3)** | Security Audit & DX Hardening (Python/PHP process isolation, `wazero` fuel metering, `ADMIN_TOKEN` entropy/rate limits, plugin signatures, 9-template Docker CI, `go.sum` locks) | `Plan` + `Build` | Gemini 4 Carbon (`gemini-4-carbon`) | Planned |
 
 ---
 
@@ -77,13 +78,13 @@ Execute Sprint 6 across **6 isolated Google AI Studio conversations**—one conv
   * **Mode:** `Build` · **Model:** `Gemini 4 Neon` (`gemini-4-neon`)
   * > Add an interactive Admin Plugin Manager tester & Coolify `/app/data` volume toggle in SERVANT Studio (Next.js app) and create `scripts/test-plugins.sh` to run end-to-end ZIP upload, activate, `/p/:id` invocation, deactivate, and uninstall smoke checks across all 9 templates. At the end, provide a final verification & release checklist prompt.
 
-### Conversation 6 — SERVANT Studio Plugin Workbench & Cross-Runtime Smoke Suite
+### Conversation 6 — SERVANT Studio Plugin Workbench, Cross-Runtime Smoke Suite & V2.2 Release Review
 * **AI Studio Mode:** `Build` · **Recommended Model:** `Gemini 4 Neon` (`gemini-4-neon`)
-* **Scope:** Update Coolify Compose generator in `lib/servant-catalog.ts` with optional `servant_data:/app/data` + `ADMIN_TOKEN` env toggles, add `scripts/test-plugins.sh`, and surface minimal vs. plugin-enabled memory/image deltas.
-* **Acceptance Criteria:** Unit tests, ESLint, Next.js build, Playwright UI checks, and `scripts/test-plugins.sh` pass cleanly.
-* **Next Conversation Prompt (→ Post-Release Review):**
-  * **Mode:** `Plan` · **Model:** `Gemini 4 Hydrogen` (`gemini-4-hydrogen`)
-  * > Review `CHANGELOG.md`, `docs/PLUGIN_ECOSYSTEM.md`, and `scripts/test-plugins.sh` results to draft release notes for SERVANT V2.2 and identify any remaining hardening or security audit items for V2.3.
+* **Scope:** Update Coolify Compose generator in `lib/servant-catalog.ts` with optional `servant_data:/app/data` + `ADMIN_TOKEN` env toggles, add `scripts/test-plugins.sh`, harden root `docker-compose.coolify.yml` & `docker-compose.production.coolify.yml` persistence/auth, and publish `docs/RELEASE_V2.2.md`.
+* **Acceptance Criteria:** Unit tests, ESLint, Next.js build, `MODE=host ./scripts/test-plugins.sh`, and root Coolify Compose hardening pass cleanly; Docker-gated variants documented for final CI/local Docker sign-off.
+* **Next Conversation Prompt (→ Sprint 7 / V2.3 Security & DX Hardening):**
+  * **Mode:** `Plan` · **Model:** `Gemini 4 Carbon` (`gemini-4-carbon`)
+  * > Using `docs/RELEASE_V2.2.md` and `docs/PLUGIN_ECOSYSTEM.md`, design and implement Sprint 7 (SERVANT V2.3) security & DX hardening: add `wazero` instruction/fuel metering and Node runaway-CPU worker termination, introduce `ADMIN_TOKEN` minimum-entropy + rate-limiting guardrails, commit `go.sum` lockfiles, align `lib/servant-catalog.ts` (`php-fpm` alias & V2.2 snippets), and add a GitHub Actions 9-template Docker matrix running `VARIANT=all MODE=docker ./scripts/test-plugins.sh`.
 
 ---
 
