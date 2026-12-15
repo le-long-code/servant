@@ -56,6 +56,7 @@ VARIANT=all ./scripts/test-plugins.sh
 
 ## Documentation Index
 
+- [IONOS VPS & Cloud-Init Setup Guide (Ubuntu 26.04 + Docker)](./docs/VPS_CLOUD_INIT.md)
 - [V2.2 Final Release Checklist & V2.3 Backlog](./docs/RELEASE_V2.2.md)
 - [Common Framework & Dynamic ZIP Plugin Ecosystem](./docs/PLUGIN_ECOSYSTEM.md)
 - [Agile Implementation Plan (AI Studio Optimized)](./docs/AGILE_PLAN.md)

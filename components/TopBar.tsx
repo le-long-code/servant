@@ -20,7 +20,7 @@ const SECTION_TITLES: Record<NavSection, string> = {
   benchmark: 'Benchmark Lab',
   coolify: 'Coolify Compose Studio',
   plugins: 'Admin Plugin Tester',
-  docs: 'Documentation & Agile Plan',
+  docs: 'Documentation & Guides',
 };
 
 export default function TopBar({

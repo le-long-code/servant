@@ -514,7 +514,10 @@ export default function ServantApp() {
               {activeSection === 'plugins' && <PluginTesterView />}
 
               {activeSection === 'docs' && (
-                <DocsPlanView onOpenPluginTester={() => setActiveSection('plugins')} />
+                <DocsPlanView
+                  onOpenPluginTester={() => setActiveSection('plugins')}
+                  onNavigateSection={setActiveSection}
+                />
               )}
             </motion.div>
           </AnimatePresence>

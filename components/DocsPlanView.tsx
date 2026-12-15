@@ -2,7 +2,10 @@
 
 import React, { useState } from 'react';
 import { Check, Copy } from 'lucide-react';
+import FullDocsGuide from './FullDocsGuide';
+import MarkdownRenderer from './MarkdownRenderer';
 import PluginEcosystemDocs from './PluginEcosystemDocs';
+import type { NavSection } from './SidebarNav';
 import { getPluginConversationPlan } from '@/lib/plugin-ecosystem';
 import {
   calculateStackMonthlyCost,
@@ -21,18 +24,24 @@ interface RepoDocItem {
   content: string;
 }
 
-type DocsTab = 'recommendations' | 'plugins' | 'agile' | 'repo';
+type DocsTab = 'guide' | 'recommendations' | 'plugins' | 'agile' | 'repo';
 
 interface DocsPlanViewProps {
   onOpenPluginTester?: () => void;
+  onNavigateSection?: (section: NavSection) => void;
 }
 
-export default function DocsPlanView({ onOpenPluginTester }: DocsPlanViewProps) {
-  const [activeTab, setActiveTab] = useState<DocsTab>('recommendations');
+export default function DocsPlanView({
+  onOpenPluginTester,
+  onNavigateSection,
+}: DocsPlanViewProps) {
+  const [activeTab, setActiveTab] = useState<DocsTab>('guide');
   const [costTier, setCostTier] = useState<TemplateTier>('stdlib');
   const [docs, setDocs] = useState<RepoDocItem[]>([]);
   const [selectedDocId, setSelectedDocId] = useState<string>('readme');
+  const [repoViewMode, setRepoViewMode] = useState<'rendered' | 'raw'>('rendered');
   const [loadingDocs, setLoadingDocs] = useState(false);
+  const [docsError, setDocsError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const recommendations = getArchitectureRecommendations();
@@ -45,14 +54,20 @@ export default function DocsPlanView({ onOpenPluginTester }: DocsPlanViewProps) 
     setActiveTab(tab);
     if (tab !== 'repo' || docs.length > 0 || loadingDocs) return;
     setLoadingDocs(true);
+    setDocsError(null);
     try {
       const res = await fetch('/api/docs');
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
       const data = (await res.json()) as { docs: RepoDocItem[] };
       if (Array.isArray(data.docs)) {
         setDocs(data.docs);
       }
-    } catch {
-      // Keep empty fallback
+    } catch (err) {
+      setDocsError(
+        err instanceof Error ? err.message : 'Unable to load repository docs.'
+      );
     } finally {
       setLoadingDocs(false);
     }
@@ -91,12 +106,12 @@ export default function DocsPlanView({ onOpenPluginTester }: DocsPlanViewProps) 
   return (
     <div className="space-y-8">
       <section className="space-y-5">
-        <div className="space-y-1.5 max-w-2xl">
+        <div className="space-y-1.5 max-w-3xl">
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 [text-wrap:balance]">
-            Architecture Decisions, Agile Plan &amp; Repo Docs
+            SERVANT Documentation, VPS Setup &amp; Agile Plan
           </h1>
           <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
-            Review pros/cons recommendations, copy-ready Google AI Studio sprint prompts, and the public GitHub documentation suite.
+            Complete reference across all 9 runtimes, IONOS Ubuntu 26.04 + Docker cloud-init provisioning, Coolify deployment, dynamic ZIP plugins, Studio APIs, and Google AI Studio sprint prompts.
           </p>
         </div>
 
@@ -105,6 +120,19 @@ export default function DocsPlanView({ onOpenPluginTester }: DocsPlanViewProps) 
           aria-label="Documentation sections"
           className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 rounded-lg"
         >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'guide'}
+            onClick={() => handleTabChange('guide')}
+            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'guide'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Full Documentation
+          </button>
           <button
             type="button"
             role="tab"
@@ -159,6 +187,13 @@ export default function DocsPlanView({ onOpenPluginTester }: DocsPlanViewProps) 
           </button>
         </div>
       </section>
+
+      {activeTab === 'guide' && (
+        <FullDocsGuide
+          onNavigateSection={onNavigateSection}
+          onOpenPluginTab={() => handleTabChange('plugins')}
+        />
+      )}
 
       {activeTab === 'plugins' && (
         <PluginEcosystemDocs onOpenPluginTester={onOpenPluginTester} />
@@ -706,8 +741,14 @@ export default function DocsPlanView({ onOpenPluginTester }: DocsPlanViewProps) 
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <div className="lg:col-span-3 rounded-xl border border-slate-200 bg-white p-2 space-y-1">
             {loadingDocs && docs.length === 0 ? (
-              <div className="p-3 text-xs text-slate-500">
-                Loading repository files...
+              <div className="p-3 space-y-2">
+                <div className="h-9 rounded bg-slate-100 animate-pulse" />
+                <div className="h-9 rounded bg-slate-100 animate-pulse" />
+                <div className="h-9 rounded bg-slate-100 animate-pulse" />
+              </div>
+            ) : docsError ? (
+              <div role="alert" className="p-3 text-xs text-red-700">
+                {docsError}
               </div>
             ) : (
               docs.map((doc) => (
@@ -721,7 +762,7 @@ export default function DocsPlanView({ onOpenPluginTester }: DocsPlanViewProps) 
                       : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                   }`}
                 >
-                  <div>{doc.title}</div>
+                  <div className="truncate">{doc.title}</div>
                   <div className="font-mono text-[11px] text-slate-400 mt-0.5 truncate">
                     {doc.path}
                   </div>
@@ -730,34 +771,75 @@ export default function DocsPlanView({ onOpenPluginTester }: DocsPlanViewProps) 
             )}
           </div>
 
-          <div className="lg:col-span-9 rounded-xl border border-slate-200 bg-white overflow-hidden">
+          <div className="lg:col-span-9 min-w-0 rounded-xl border border-slate-200 bg-white overflow-hidden">
             {activeDoc ? (
               <>
-                <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 bg-slate-50/70">
-                  <span className="font-mono text-xs font-semibold text-slate-700">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 bg-slate-50/70">
+                  <span className="font-mono text-xs font-semibold text-slate-700 truncate">
                     {activeDoc.path}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => handleCopy(activeDoc.id, activeDoc.content)}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
-                  >
-                    {copiedKey === activeDoc.id ? (
-                      <Check
-                        className="h-3.5 w-3.5 text-emerald-600"
-                        aria-hidden="true"
-                      />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                  <div className="flex items-center gap-2 shrink-0">
+                    {activeDoc.path.endsWith('.md') && (
+                      <div
+                        role="group"
+                        aria-label="Repo document view mode"
+                        className="inline-flex items-center gap-1 p-0.5 bg-slate-200/70 rounded-md"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setRepoViewMode('rendered')}
+                          aria-pressed={repoViewMode === 'rendered'}
+                          className={`px-2 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                            repoViewMode === 'rendered'
+                              ? 'bg-white text-slate-900 shadow-sm'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          Formatted
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRepoViewMode('raw')}
+                          aria-pressed={repoViewMode === 'raw'}
+                          className={`px-2 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                            repoViewMode === 'raw'
+                              ? 'bg-white text-slate-900 shadow-sm'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          Raw
+                        </button>
+                      </div>
                     )}
-                    <span>
-                      {copiedKey === activeDoc.id ? 'Copied' : 'Copy Markdown'}
-                    </span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(activeDoc.id, activeDoc.content)}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                    >
+                      {copiedKey === activeDoc.id ? (
+                        <Check
+                          className="h-3.5 w-3.5 text-emerald-600"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      <span>
+                        {copiedKey === activeDoc.id ? 'Copied' : 'Copy File'}
+                      </span>
+                    </button>
+                  </div>
                 </div>
-                <pre className="p-5 text-xs sm:text-sm font-mono text-slate-800 whitespace-pre-wrap leading-relaxed overflow-x-auto max-h-[600px]">
-                  {activeDoc.content}
-                </pre>
+
+                {activeDoc.path.endsWith('.md') && repoViewMode === 'rendered' ? (
+                  <div className="p-5 sm:p-6 overflow-x-auto max-h-[720px]">
+                    <MarkdownRenderer markdown={activeDoc.content} />
+                  </div>
+                ) : (
+                  <pre className="p-5 text-xs sm:text-sm font-mono text-slate-800 whitespace-pre-wrap leading-relaxed overflow-x-auto max-h-[720px]">
+                    {activeDoc.content}
+                  </pre>
+                )}
               </>
             ) : (
               <div className="p-6 text-sm text-slate-500">

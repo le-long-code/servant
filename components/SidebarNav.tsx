@@ -52,8 +52,8 @@ const NAV_ITEMS: {
   },
   {
     id: 'docs',
-    label: 'Docs & Agile Plan',
-    sublabel: 'Plugins, docs & roadmap',
+    label: 'Documentation',
+    sublabel: 'Guides, VPS, API & plan',
     icon: BookOpen,
   },
 ];
