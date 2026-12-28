@@ -57,7 +57,7 @@ test('plugin documentation file exists on disk and agile conversation playbook d
   assert.ok(recs.some((r) => r.id === 'plugin-ecosystem'));
 
   const plan = getAgilePlan();
-  assert.equal(plan.length, 6);
+  assert.equal(plan.length, 8);
   for (const step of plan) {
     assert.ok(step.recommendedModel.startsWith('Gemini 4 '), `${step.sprint} should target Gemini 4`);
   }

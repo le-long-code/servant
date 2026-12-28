@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import FullDocsGuide from './FullDocsGuide';
 import MarkdownRenderer from './MarkdownRenderer';
+import McpPlanDocs from './McpPlanDocs';
 import PluginEcosystemDocs from './PluginEcosystemDocs';
 import type { NavSection } from './SidebarNav';
 import { getPluginConversationPlan } from '@/lib/plugin-ecosystem';
@@ -24,7 +25,7 @@ interface RepoDocItem {
   content: string;
 }
 
-type DocsTab = 'guide' | 'recommendations' | 'plugins' | 'agile' | 'repo';
+type DocsTab = 'guide' | 'recommendations' | 'plugins' | 'mcp' | 'agile' | 'repo';
 
 interface DocsPlanViewProps {
   onOpenPluginTester?: () => void;
@@ -111,7 +112,7 @@ export default function DocsPlanView({
             SERVANT Documentation, VPS Setup &amp; Agile Plan
           </h1>
           <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
-            Complete reference across all 9 runtimes, IONOS Ubuntu 26.04 + Docker cloud-init provisioning, Coolify deployment, dynamic ZIP plugins, Studio APIs, and Google AI Studio sprint prompts.
+            Complete reference across all 9 runtimes, IONOS Ubuntu 26.04 + Docker cloud-init provisioning, Coolify deployment, dynamic ZIP plugins, per-server stateless MCP plans, Studio APIs, and Google AI Studio sprint prompts.
           </p>
         </div>
 
@@ -162,6 +163,19 @@ export default function DocsPlanView({
           <button
             type="button"
             role="tab"
+            aria-selected={activeTab === 'mcp'}
+            onClick={() => handleTabChange('mcp')}
+            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'mcp'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            MCP Plan
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={activeTab === 'agile'}
             onClick={() => handleTabChange('agile')}
             className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
@@ -197,6 +211,16 @@ export default function DocsPlanView({
 
       {activeTab === 'plugins' && (
         <PluginEcosystemDocs onOpenPluginTester={onOpenPluginTester} />
+      )}
+
+      {activeTab === 'mcp' && (
+        <McpPlanDocs
+          onOpenAgileTab={() => handleTabChange('agile')}
+          onOpenRepoAgileDoc={() => {
+            setSelectedDocId('agile');
+            void handleTabChange('repo');
+          }}
+        />
       )}
 
       {activeTab === 'recommendations' && (
@@ -671,7 +695,7 @@ export default function DocsPlanView({
           <div className="border-t border-slate-200 pt-8 space-y-5">
             <div className="space-y-1.5 max-w-3xl">
               <h2 className="text-lg font-semibold text-slate-900">
-                02. Overall SERVANT Sprint Roadmap (V1 – V2.2)
+                02. Overall SERVANT Sprint Roadmap (V1 – V2.4)
               </h2>
               <p className="text-sm text-slate-600 leading-relaxed">
                 High-level release milestones with AI Studio Mode and Model assignments for every upcoming sprint.

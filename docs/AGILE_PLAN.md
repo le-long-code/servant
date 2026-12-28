@@ -31,6 +31,7 @@ SERVANT is structured into focused, **single-conversation sprints** designed for
 | **Sprint 5 (V2.1)** | Multi-region Coolify probe runner webhook + GitHub PR benchmark exporter | `Build` | Gemini 4 Hydrogen (`gemini-4-hydrogen`) | Planned |
 | **Sprint 6 (V2.2)** | Common Framework & Dynamic ZIP Plugin System (`manifest.json`, `/admin/plugins/*`, `wazero` / `worker_threads` / `importlib` / `ZipArchive`) + Coolify hardening & release checklist | `Plan` + `Build` | Gemini 4 Neon (`gemini-4-neon`) | Complete |
 | **Sprint 7 (V2.3)** | Security Audit & DX Hardening (Python/PHP process isolation, `wazero` fuel metering, `ADMIN_TOKEN` entropy/rate limits, plugin signatures, 9-template Docker CI, `go.sum` locks) | `Plan` + `Build` | Gemini 4 Carbon (`gemini-4-carbon`) | Planned |
+| **Sprint 8 (V2.4)** | Per-Server Stateless Streamable HTTP MCP Server (`POST /mcp`, JSON-RPC 2.0 `2026-07-28`, separate fail-closed `MCP_TOKEN`, core + auto-exposed V2.2 plugin tools) across all 9 templates | `Plan` + `Build` | Gemini 4 Carbon (`gemini-4-carbon`) | Planned |
 
 ---
 
@@ -88,7 +89,75 @@ Execute Sprint 6 across **6 isolated Google AI Studio conversations**—one conv
 
 ---
 
-## 4. Conversation Hygiene & End-of-Session Handoff Rules
+## 4. Step-by-Step AI Studio Conversation Playbook: Per-Server MCP Server (Sprint 8 / V2.4)
+
+Add a **stateless Streamable HTTP MCP server (`POST /mcp`)** inside every one of SERVANT's 9 server templates across **6 isolated Google AI Studio conversations**, preserving zero sticky sessions behind Coolify/Traefik and PHP-FPM/Nginx.
+
+### Shared Architectural Contract (All 9 SERVANT Servers)
+
+* **Transport:** Single endpoint `POST /mcp` using stateless **JSON-RPC 2.0** (MCP protocol revision **`2026-07-28`**; responds with `application/json`, clients declare `Accept: application/json, text/event-stream`). Supports `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, and `resources/read`.
+* **Header Mirroring:** Mirror `MCP-Protocol-Version`, `Mcp-Method`, and `Mcp-Name` on HTTP headers for proxy/WAF observability, rate limiting, and audit logging without deep JSON body parsing.
+* **Authentication & Security (Least Privilege):**
+  * Require a **dedicated `MCP_TOKEN`** (`Authorization: Bearer <MCP_TOKEN>`, constant-time comparison). **Never reuse `ADMIN_TOKEN`.**
+  * **Fail closed:** Return HTTP `503` (`MCP_TOKEN_UNCONFIGURED`) when `MCP_TOKEN` is unset or empty, HTTP `401` (`UNAUTHORIZED`) on missing/invalid tokens, and HTTP `403` when browser `Origin` fails `MCP_ALLOWED_ORIGINS` (DNS rebinding guard).
+  * **Credential Stripping:** Strip `authorization`, `cookie`, `proxy-authorization`, `x-admin-token`, and `x-forwarded-authorization` before dispatching into any V2.2 plugin handler.
+  * **No Admin Mutations via MCP:** Plugin upload/activate/deactivate/delete stay exclusively on `/admin/plugins/*` behind `ADMIN_TOKEN`.
+* **Core Tools, Resources & Auto-Exposed Plugin Tools:**
+  * **Core Tools:** `servant_server_info`, `servant_health_check`, `servant_list_plugins`, `servant_invoke_plugin`.
+  * **Read-Only Resources:** `servant://server/info`, `servant://plugins/registry` (sanitized; omits host paths and secrets).
+  * **Auto-Exposed Plugin Tools:** Dynamically emit `plugin_<id>_<routeSlug>` in `tools/list` for every active V2.2 plugin route in `/app/data/registry.json`, routing `tools/call` through the existing `/p/:pluginId/*` dispatcher.
+
+### Conversation 1 — Shared MCP Contract, JSON Schema & Security Fixtures
+* **AI Studio Mode:** `Plan` · **Recommended Model:** `Gemini 4 Carbon` (`gemini-4-carbon`)
+* **Scope:** Create `docs/MCP_ECOSYSTEM.md` and `docs/mcp-contract/` JSON schemas for `POST /mcp` envelopes, the 4 core tools, 2 resources, `plugin_<id>_<routeSlug>` mapping rules, and shared contract fixtures covering `503` unset `MCP_TOKEN`, `401` invalid token, `403` bad `Origin`, and JSON-RPC `-32601`/`-32602` errors.
+* **Acceptance Criteria:** Fixtures cover `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, and `resources/read`; contract explicitly forbids exposing `/admin/plugins/*` mutations over MCP.
+* **Next Conversation Prompt (→ Conversation 2):**
+  * **Mode:** `Build` · **Model:** `Gemini 4 Neon` (`gemini-4-neon`)
+  * > Using `docs/AGILE_PLAN.md` (Sprint 8) and our finalized `docs/mcp-contract/` schemas, implement the stateless Streamable HTTP MCP server at `POST /mcp` in `templates/node` and `templates/node-fastify` with separate fail-closed `MCP_TOKEN` auth (503/401), `Origin` validation (403), header mirroring (`MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`), 4 core tools, 2 resources, auto-exposed active V2.2 plugin tools via the existing `worker_threads` dispatcher, and `node:test` coverage. At the end, provide the prompt for Conversation 3 with recommended AI Studio Mode and Model.
+
+### Conversation 2 — Node.js 26 + Fastify 5 Stateless `/mcp` Server
+* **AI Studio Mode:** `Build` · **Recommended Model:** `Gemini 4 Neon` (`gemini-4-neon`)
+* **Scope:** `templates/node` and `templates/node-fastify`. Add a zero-dependency JSON-RPC 2.0 router (`~180 LOC`), enforce request body byte limits (`1 MiB`), reuse `worker_threads` plugin dispatch, add `MCP_TOKEN` / `MCP_ALLOWED_ORIGINS` to Compose templates, and write `node:test` coverage.
+* **Acceptance Criteria:** `POST /mcp` returns `503` when `MCP_TOKEN` is unset, `401` on invalid token, `403` on bad `Origin`, and `200` JSON-RPC on valid calls; activating a V2.2 plugin immediately exposes `plugin_<id>_<routeSlug>` in `tools/list`.
+* **Next Conversation Prompt (→ Conversation 3):**
+  * **Mode:** `Build` · **Model:** `Gemini 4 Hydrogen` (`gemini-4-hydrogen`)
+  * > Following the exact stateless `POST /mcp` contract and fixtures now passing in `templates/node`, implement the MCP server in `templates/python` and `templates/python-fastapi` using Python 3.15 stdlib `json` and `hmac` (zero extra pip dependencies), reusing the existing `registry.json` `mtime` sync for Uvicorn `--workers 2`, plus `unittest` coverage. At the end, provide the prompt for Conversation 4 with recommended AI Studio Mode and Model.
+
+### Conversation 3 — Python 3.15 + FastAPI/Uvicorn Stateless `/mcp` Server
+* **AI Studio Mode:** `Build` · **Recommended Model:** `Gemini 4 Hydrogen` (`gemini-4-hydrogen`)
+* **Scope:** `templates/python` and `templates/python-fastapi`. Implement zero-dependency stdlib `json` + `hmac` handler at `POST /mcp`, reuse V2.2 `registry.json` `mtime` sync for `uvicorn --workers 2`, pass `MCP_TOKEN` and `MCP_ALLOWED_ORIGINS` in Compose, and add `unittest` assertions.
+* **Acceptance Criteria:** Zero extra pip dependencies in `templates/python`; deactivating a plugin removes its auto-exposed tool from `tools/list` across Uvicorn workers within 1 request.
+* **Next Conversation Prompt (→ Conversation 4):**
+  * **Mode:** `Build` · **Model:** `Gemini 4 Neon` (`gemini-4-neon`)
+  * > Implement the stateless Streamable HTTP MCP server at `POST /mcp` in `templates/go` and `templates/go-fiber` using pure Go `encoding/json` and `crypto/subtle` (preserving `CGO_ENABLED=0` static Alpine builds), `sync.RWMutex`-safe registry reads, `wazero` WASM tool invocation, strict body-size limits, `MCP_TOKEN` fail-closed 503/401 + `Origin` 403 checks, and `go test` coverage. At the end, provide the prompt for Conversation 5 with recommended AI Studio Mode and Model.
+
+### Conversation 4 — Go 1.27 + Fiber v2 Stateless `/mcp` Server (`wazero` Bridge)
+* **AI Studio Mode:** `Build` · **Recommended Model:** `Gemini 4 Neon` (`gemini-4-neon`)
+* **Scope:** `templates/go` and `templates/go-fiber`. Pure-Go `encoding/json` + `crypto/subtle` `/mcp` handler with `http.MaxBytesReader` / Fiber `BodyLimit`, routing auto-exposed plugin tools through `sync.RWMutex`-guarded `wazero` WASM modules.
+* **Acceptance Criteria:** `CGO_ENABLED=0 go build` succeeds with zero extra Go modules; `503`/`401`/`403`, core tools, and WASM plugin tools pass `go test`.
+* **Next Conversation Prompt (→ Conversation 5):**
+  * **Mode:** `Build` · **Model:** `Gemini 4 Neon` (`gemini-4-neon`)
+  * > Implement the stateless Streamable HTTP MCP server at `POST /mcp` across `templates/php`, `templates/php-frankenphp`, and `templates/php-fpm-nginx` using pure PHP 8.6 (`hash_equals`, closure-based plugin invocation, opcache-safe registry reads). Update Nginx and Caddy configs to forward `Authorization`, `Origin`, and `Mcp-*` headers cleanly, add `MCP_TOKEN`/`MCP_ALLOWED_ORIGINS` to Compose files, and add PHP unit tests. At the end, provide the prompt for Conversation 6 with recommended AI Studio Mode and Model.
+
+### Conversation 5 — PHP 8.6 CLI, FrankenPHP & PHP-FPM + Nginx `/mcp` Server
+* **AI Studio Mode:** `Build` · **Recommended Model:** `Gemini 4 Neon` (`gemini-4-neon`)
+* **Scope:** `templates/php`, `templates/php-frankenphp`, and `templates/php-fpm-nginx`. Pure PHP 8.6 front-controller `/mcp` branch reusing the closure plugin ABI; update `nginx.conf` and `Caddyfile` to preserve `Authorization`, `Origin`, `MCP-Protocol-Version`, `Mcp-Method`, and `Mcp-Name` headers; pass `MCP_TOKEN` / `MCP_ALLOWED_ORIGINS` in Compose.
+* **Acceptance Criteria:** Zero persistent SSE connections held in PHP-FPM workers; FrankenPHP never hits `Cannot redeclare` errors across plugin updates and MCP calls.
+* **Next Conversation Prompt (→ Conversation 6):**
+  * **Mode:** `Build` · **Model:** `Gemini 4 Neon` (`gemini-4-neon`)
+  * > Add an `MCP_TOKEN` env toggle to SERVANT Studio Coolify Compose generation, build a lightweight interactive MCP Inspector tester for `POST /mcp` (`initialize`, `tools/list`, `tools/call`, `resources/list`), add `scripts/test-mcp.sh` to run end-to-end smoke checks across all 9 templates (including 503/401/403 and auto-exposed plugin tools), and publish `docs/RELEASE_V2.4.md`. At the end, provide a final verification & release checklist prompt.
+
+### Conversation 6 — SERVANT Studio MCP Inspector, Compose Toggle & Smoke Suite
+* **AI Studio Mode:** `Build` · **Recommended Model:** `Gemini 4 Neon` (`gemini-4-neon`)
+* **Scope:** Add `MCP_TOKEN` and `MCP_ALLOWED_ORIGINS` toggles in Coolify Compose Studio and root Compose files, add an interactive `/mcp` tester view in SERVANT Studio, create `scripts/test-mcp.sh`, and publish `docs/RELEASE_V2.4.md`.
+* **Acceptance Criteria:** `MODE=host ./scripts/test-mcp.sh` passes on locally installed runtimes; Docker-gated variants documented clearly; unit tests, ESLint, Next.js build, and Playwright checks pass cleanly.
+* **Next Conversation Prompt (→ V2.4 Release & V2.5 Backlog):**
+  * **Mode:** `Plan` · **Model:** `Gemini 4 Hydrogen` (`gemini-4-hydrogen`)
+  * > Review `docs/MCP_ECOSYSTEM.md`, `docs/AGILE_PLAN.md`, and `scripts/test-mcp.sh` results to finalize V2.4 release notes and outline an optional V2.5 backlog (per-tool SSE streaming, OAuth 2.1 DCR, and rate limiting by `Mcp-Method`).
+
+---
+
+## 5. Conversation Hygiene & End-of-Session Handoff Rules
 
 1. **One vertical slice per conversation:** Keep each AI Studio session scoped to 1 runtime pair or 1–2 user-facing workflows so context stays sharp and verifiable.
 2. **State persistence boundary:** Keep plugin registries inside `/app/data/registry.json` (container volume) for template servers, and reserve Cloud SQL / Firebase Auth for SERVANT Studio team history and audit logs.
@@ -96,3 +165,4 @@ Execute Sprint 6 across **6 isolated Google AI Studio conversations**—one conv
    - **Recommended Mode** (`Plan` or `Build`)
    - **Recommended Model** (`Gemini 4 Carbon`, `Gemini 4 Neon`, or `Gemini 4 Hydrogen`)
    - **Exact Scope & Acceptance Target** referencing existing repo docs (`docs/PLUGIN_ECOSYSTEM.md`, `docs/AGILE_PLAN.md`)
+

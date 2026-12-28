@@ -1972,5 +1972,35 @@ export function getAgilePlan(): AgileSprintStep[] {
       ],
       aiStudioPrompt: 'Completed in V2.2.',
     },
+    {
+      sprint: 'Sprint 7 (V2.3)',
+      title: 'Security Audit & DX Hardening Across Plugin Runtimes',
+      mode: 'Plan',
+      recommendedModel: 'Gemini 4 Carbon',
+      status: 'Planned',
+      deliverables: [
+        'Process/fuel sandboxing parity: wazero fuel metering, Node runaway-CPU worker termination, Python subprocess & PHP open_basedir profiles',
+        'ADMIN_TOKEN minimum-entropy guardrails, sliding-window auth rate limiting (429), and structured admin audit logs',
+        'Committed go.sum lockfiles, optional Ed25519 plugin signatures, and GitHub Actions 9-template Docker CI matrix',
+      ],
+      aiStudioPrompt:
+        'Using docs/RELEASE_V2.2.md and docs/PLUGIN_ECOSYSTEM.md, design and implement Sprint 7 (SERVANT V2.3) security & DX hardening: add wazero instruction/fuel metering and Node runaway-CPU worker termination, introduce ADMIN_TOKEN minimum-entropy + rate-limiting guardrails, commit go.sum lockfiles, and add a GitHub Actions 9-template Docker matrix running VARIANT=all MODE=docker ./scripts/test-plugins.sh.',
+    },
+    {
+      sprint: 'Sprint 8 (V2.4)',
+      title: 'Per-Server Stateless MCP Server Across All 9 Templates',
+      mode: 'Plan',
+      recommendedModel: 'Gemini 4 Carbon',
+      status: 'Planned',
+      deliverables: [
+        'Unified stateless Streamable HTTP endpoint (POST /mcp, JSON-RPC 2.0, revision 2026-07-28) across all 9 server templates',
+        'Separate fail-closed MCP_TOKEN bearer auth (HTTP 503/401), Origin DNS-rebinding guard (403), and mirrored Mcp-* headers',
+        '4 core tools + 2 read-only resources + dynamic auto-exposure of active V2.2 plugin routes via plugin_<id>_<routeSlug>',
+        '6-conversation Google AI Studio playbook, interactive Studio MCP Plan tab, and scripts/test-mcp.sh smoke suite',
+      ],
+      aiStudioPrompt:
+        'Using docs/AGILE_PLAN.md (Sprint 8 — Per-Server MCP Playbook), start Conversation 1 in Plan mode to create docs/MCP_ECOSYSTEM.md and docs/mcp-contract/ schemas covering POST /mcp stateless JSON-RPC 2.0 (2026-07-28), separate fail-closed MCP_TOKEN (503/401), Origin validation (403), 4 core tools, 2 resources, and auto-exposed active V2.2 plugin tools (plugin_<id>_<routeSlug>). At the end, provide the copy-ready prompt for Conversation 2.',
+    },
   ];
 }
+

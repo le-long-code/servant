@@ -172,6 +172,57 @@ export interface PluginConversationStep {
   nextConversationModel: string;
 }
 
+export interface McpHeaderSpec {
+  name: string;
+  direction: 'Request' | 'Response' | 'Request / Response';
+  requirement: 'Required' | 'Conditional' | 'Recommended';
+  purpose: string;
+}
+
+export interface McpToolSpec {
+  name: string;
+  kind: 'Core Tool' | 'Resource' | 'Auto-Plugin Pattern';
+  description: string;
+  authScope: string;
+  source: string;
+}
+
+export interface McpSecurityRule {
+  id: string;
+  title: string;
+  statusCode: string;
+  detail: string;
+}
+
+export interface McpLanguageSpec {
+  runtimeId: RuntimeId;
+  languageName: string;
+  variantsCovered: string[];
+  routeMount: string;
+  jsonRpcStack: string;
+  statelessSupport: string;
+  pluginToolSync: string;
+  imageAndMemoryDelta: string;
+  recommendedPattern: string;
+  pros: string[];
+  cons: string[];
+}
+
+export interface McpConversationStep {
+  stepNumber: number;
+  title: string;
+  scopeLabel: string;
+  mode: 'Plan' | 'Build';
+  recommendedModel: string;
+  modelRationale: string;
+  deliverables: string[];
+  acceptanceCriteria: string[];
+  nextConversationPrompt: string;
+  nextConversationMode: 'Plan' | 'Build';
+  nextConversationModel: string;
+}
+
+
 export type RegressionStatusType =
   | 'nominal'
   | 'improved'
