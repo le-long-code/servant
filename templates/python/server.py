@@ -16,6 +16,7 @@ from plugin_manager import (
     PluginHttpError,
     PluginManager,
 )
+from mcp_server import MAX_MCP_BODY_BYTES, MCP_PROTOCOL_REVISION, McpServer
 
 
 MAX_UPLOAD_BODY_BYTES = PLUGIN_SECURITY_LIMITS["MAX_PLUGIN_ZIP_BYTES"] + 256 * 1024
@@ -30,8 +31,15 @@ class ServantHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
 
-    def __init__(self, server_address: tuple[str, int], handler_cls: type[BaseHTTPRequestHandler], plugin_manager: PluginManager) -> None:
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        handler_cls: type[BaseHTTPRequestHandler],
+        plugin_manager: PluginManager,
+        mcp_server: McpServer,
+    ) -> None:
         self.plugin_manager = plugin_manager
+        self.mcp_server = mcp_server
         super().__init__(server_address, handler_cls)
 
 
@@ -153,6 +161,50 @@ class ServantRequestHandler(BaseHTTPRequestHandler):
                         "timestamp": datetime.now(timezone.utc).isoformat(),
                     },
                 )
+
+            if pathname == "/mcp":
+                mcp_server: McpServer = self.server.mcp_server  # type: ignore[attr-defined]
+                raw_body = b""
+                if method == "POST":
+                    try:
+                        raw_body = self._read_body_bytes(MAX_MCP_BODY_BYTES)
+                    except PluginHttpError as err:
+                        if err.status == 413:
+                            return self._send_json(
+                                413,
+                                {
+                                    "jsonrpc": "2.0",
+                                    "id": None,
+                                    "error": {
+                                        "code": -32600,
+                                        "message": f"Payload exceeds {MAX_MCP_BODY_BYTES} byte limit",
+                                        "data": {"code": "PAYLOAD_TOO_LARGE"},
+                                    },
+                                },
+                                {"MCP-Protocol-Version": MCP_PROTOCOL_REVISION, "Cache-Control": "no-store"},
+                            )
+                        return self._send_json(
+                            400,
+                            {
+                                "jsonrpc": "2.0",
+                                "id": None,
+                                "error": {
+                                    "code": -32700,
+                                    "message": err.message,
+                                    "data": {"code": "PARSE_ERROR"},
+                                },
+                            },
+                            {"MCP-Protocol-Version": MCP_PROTOCOL_REVISION, "Cache-Control": "no-store"},
+                        )
+                req_headers = {k: v for k, v in self.headers.items()}
+                status, out_headers, payload = mcp_server.handle_request(
+                    method=method,
+                    headers=req_headers,
+                    raw_body=raw_body,
+                )
+                if payload is None:
+                    return self._send_bytes(status, b"", out_headers)
+                return self._send_json(status, payload, out_headers)
 
             if pathname == "/admin/plugins" or pathname.startswith("/admin/plugins/"):
                 plugin_manager.authorize(self.headers.get("Authorization"))
@@ -291,10 +343,19 @@ def create_python_app(
     port: int = 3000,
     data_dir: str | Path | None = None,
     get_admin_token: Callable[[], str | None] | None = None,
+    get_mcp_token: Callable[[], str | None] | None = None,
+    get_allowed_origins: Callable[[], str | None] | None = None,
 ) -> tuple[ServantHTTPServer, PluginManager]:
     plugin_manager = PluginManager(data_dir=data_dir, get_admin_token=get_admin_token)
     plugin_manager.init()
-    server = ServantHTTPServer((host, port), ServantRequestHandler, plugin_manager)
+    mcp_server = McpServer(
+        plugin_manager,
+        runtime="python-3.15",
+        tier="stdlib",
+        get_mcp_token=get_mcp_token,
+        get_allowed_origins=get_allowed_origins,
+    )
+    server = ServantHTTPServer((host, port), ServantRequestHandler, plugin_manager, mcp_server)
     return server, plugin_manager
 
 

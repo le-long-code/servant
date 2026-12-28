@@ -7,6 +7,7 @@ import {
   PLUGIN_SECURITY_LIMITS,
   PluginHttpError,
 } from './plugin-manager.mjs';
+import { createMcpHandler, MAX_MCP_BODY_BYTES } from './mcp-server.mjs';
 
 const MAX_UPLOAD_BODY_BYTES = PLUGIN_SECURITY_LIMITS.MAX_PLUGIN_ZIP_BYTES + 256 * 1024;
 const MAX_DISPATCH_BODY_BYTES = 1024 * 1024;
@@ -63,6 +64,13 @@ async function parseJsonBody(req, maxBytes = 64 * 1024) {
 export async function createNodeApp(options = {}) {
   const pluginManager = createPluginManager(options);
   await pluginManager.init();
+  const mcpHandler = createMcpHandler({
+    pluginManager,
+    runtime: 'node-26-lts',
+    tier: 'stdlib',
+    getMcpToken: options.getMcpToken,
+    getAllowedOrigins: options.getAllowedOrigins,
+  });
 
   const server = createServer(async (req, res) => {
     try {
@@ -81,6 +89,50 @@ export async function createNodeApp(options = {}) {
           status: 'ok',
           timestamp: new Date().toISOString(),
         });
+      }
+
+      if (pathname === '/mcp') {
+        let rawBody = Buffer.alloc(0);
+        if (method === 'POST') {
+          try {
+            rawBody = await readBodyBuffer(req, MAX_MCP_BODY_BYTES);
+          } catch (err) {
+            if (err instanceof PluginHttpError && err.status === 413) {
+              const payload = JSON.stringify({
+                jsonrpc: '2.0',
+                id: null,
+                error: {
+                  code: -32600,
+                  message: `Payload exceeds ${MAX_MCP_BODY_BYTES} byte limit`,
+                  data: { code: 'PAYLOAD_TOO_LARGE' },
+                },
+              });
+              res.writeHead(413, {
+                'Content-Type': 'application/json; charset=utf-8',
+                'MCP-Protocol-Version': '2026-07-28',
+                'Cache-Control': 'no-store',
+                'Content-Length': Buffer.byteLength(payload),
+              });
+              return res.end(payload);
+            }
+            throw err;
+          }
+        }
+        const mcpRes = await mcpHandler.handleRequest({
+          method,
+          headers: req.headers,
+          rawBody,
+        });
+        if (mcpRes.body === null) {
+          res.writeHead(mcpRes.status, mcpRes.headers);
+          return res.end();
+        }
+        const payload = JSON.stringify(mcpRes.body);
+        res.writeHead(mcpRes.status, {
+          ...mcpRes.headers,
+          'content-length': String(Buffer.byteLength(payload)),
+        });
+        return res.end(payload);
       }
 
       if (pathname === '/admin/plugins' || pathname.startsWith('/admin/plugins/')) {

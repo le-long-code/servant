@@ -55,8 +55,9 @@ func readBoundedBody(w http.ResponseWriter, r *http.Request, maxBytes int64) ([]
 	return data, nil
 }
 
-// NewServerMux constructs the HTTP handler for templates/go with /admin/plugins/* and /p/:pluginId/* dispatch.
+// NewServerMux constructs the HTTP handler for templates/go with /mcp, /admin/plugins/*, and /p/:pluginId/* dispatch.
 func NewServerMux(pm *PluginManager) http.Handler {
+	mcpServer := NewMCPServer(pm, MCPServerOptions{Runtime: "go-1.27", Tier: "stdlib"})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		pathname := r.URL.Path
 		method := strings.ToUpper(r.Method)
@@ -76,6 +77,43 @@ func NewServerMux(pm *PluginManager) http.Handler {
 				"status":    "ok",
 				"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
 			})
+			return
+		}
+
+		if pathname == "/mcp" {
+			var rawBody []byte
+			if method == http.MethodPost {
+				var err error
+				rawBody, err = readBoundedBody(w, r, MaxMCPBodyBytes)
+				if err != nil {
+					for hk, hv := range mcpBaseHeaders(nil) {
+						w.Header().Set(hk, hv)
+					}
+					var pErr *PluginHTTPError
+					if errors.As(err, &pErr) && pErr.Status == http.StatusRequestEntityTooLarge {
+						w.WriteHeader(http.StatusRequestEntityTooLarge)
+						_ = json.NewEncoder(w).Encode(mcpJSONRPCError(nil, -32600, fmt.Sprintf("Payload exceeds %d byte limit", MaxMCPBodyBytes), "PAYLOAD_TOO_LARGE"))
+						return
+					}
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(mcpJSONRPCError(nil, -32700, "Failed reading request body", "PARSE_ERROR"))
+					return
+				}
+			}
+			headers := make(map[string]string, len(r.Header))
+			for k, vals := range r.Header {
+				if len(vals) > 0 {
+					headers[strings.ToLower(k)] = strings.Join(vals, ", ")
+				}
+			}
+			resp := mcpServer.HandleRequest(r.Context(), method, headers, rawBody)
+			for hk, hv := range resp.Headers {
+				w.Header().Set(hk, hv)
+			}
+			w.WriteHeader(resp.Status)
+			if resp.Body != nil {
+				_ = json.NewEncoder(w).Encode(resp.Body)
+			}
 			return
 		}
 

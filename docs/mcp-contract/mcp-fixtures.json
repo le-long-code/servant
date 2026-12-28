@@ -1,0 +1,126 @@
+{
+  "protocolVersion": "2026-07-28",
+  "endpoint": "/mcp",
+  "allowedMethods": ["POST"],
+  "maxBodyBytes": 1048576,
+  "strippedHeaders": [
+    "authorization",
+    "cookie",
+    "proxy-authorization",
+    "x-admin-token",
+    "x-forwarded-authorization"
+  ],
+  "coreTools": [
+    "servant_server_info",
+    "servant_health_check",
+    "servant_list_plugins",
+    "servant_invoke_plugin"
+  ],
+  "resources": [
+    "servant://server/info",
+    "servant://plugins/registry"
+  ],
+  "cases": [
+    {
+      "name": "unset_mcp_token_fails_closed",
+      "mcpToken": "",
+      "expectedHttpStatus": 503,
+      "expectedErrorCode": "MCP_TOKEN_UNCONFIGURED"
+    },
+    {
+      "name": "missing_bearer_token",
+      "authorization": "",
+      "expectedHttpStatus": 401,
+      "expectedErrorCode": "UNAUTHORIZED"
+    },
+    {
+      "name": "wrong_bearer_token",
+      "authorization": "Bearer wrong-token",
+      "expectedHttpStatus": 401,
+      "expectedErrorCode": "UNAUTHORIZED"
+    },
+    {
+      "name": "disallowed_origin_rejected",
+      "origin": "https://evil.example",
+      "allowedOrigins": "https://studio.example",
+      "expectedHttpStatus": 403,
+      "expectedErrorCode": "ORIGIN_NOT_ALLOWED"
+    },
+    {
+      "name": "initialize_request",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "init-1",
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "2026-07-28",
+          "capabilities": {},
+          "clientInfo": { "name": "servant-smoke", "version": "1.0.0" }
+        }
+      },
+      "expectedHttpStatus": 200
+    },
+    {
+      "name": "ping_request",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "ping-1",
+        "method": "ping"
+      },
+      "expectedHttpStatus": 200
+    },
+    {
+      "name": "tools_list_request",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "list-1",
+        "method": "tools/list"
+      },
+      "expectedHttpStatus": 200
+    },
+    {
+      "name": "tools_call_server_info",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "call-1",
+        "method": "tools/call",
+        "params": {
+          "name": "servant_server_info",
+          "arguments": {}
+        }
+      },
+      "expectedHttpStatus": 200
+    },
+    {
+      "name": "resources_list_request",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "res-list-1",
+        "method": "resources/list"
+      },
+      "expectedHttpStatus": 200
+    },
+    {
+      "name": "resources_read_info",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "res-read-1",
+        "method": "resources/read",
+        "params": {
+          "uri": "servant://server/info"
+        }
+      },
+      "expectedHttpStatus": 200
+    },
+    {
+      "name": "unknown_method_error",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "bad-1",
+        "method": "admin/plugins/upload"
+      },
+      "expectedHttpStatus": 200,
+      "expectedJsonRpcErrorCode": -32601
+    }
+  ]
+}

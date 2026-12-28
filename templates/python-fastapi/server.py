@@ -16,6 +16,7 @@ from plugin_manager import (
     PluginHttpError,
     PluginManager,
 )
+from mcp_server import MAX_MCP_BODY_BYTES, MCP_PROTOCOL_REVISION, McpServer
 
 
 MAX_UPLOAD_BODY_BYTES = PLUGIN_SECURITY_LIMITS["MAX_PLUGIN_ZIP_BYTES"] + 256 * 1024
@@ -50,8 +51,17 @@ def create_fastapi_app(
     *,
     data_dir: str | Path | None = None,
     get_admin_token: Callable[[], str | None] | None = None,
+    get_mcp_token: Callable[[], str | None] | None = None,
+    get_allowed_origins: Callable[[], str | None] | None = None,
 ) -> FastAPI:
     plugin_manager = PluginManager(data_dir=data_dir, get_admin_token=get_admin_token)
+    mcp_server = McpServer(
+        plugin_manager,
+        runtime="python-3.15-fastapi",
+        tier="production",
+        get_mcp_token=get_mcp_token,
+        get_allowed_origins=get_allowed_origins,
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -69,6 +79,7 @@ def create_fastapi_app(
         lifespan=lifespan,
     )
     application.state.plugin_manager = plugin_manager
+    application.state.mcp_server = mcp_server
 
     @application.exception_handler(PluginHttpError)
     async def plugin_error_handler(_request: Request, exc: PluginHttpError) -> JSONResponse:
@@ -99,6 +110,54 @@ def create_fastapi_app(
             "status": "ok",
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
+
+    @application.api_route(
+        "/mcp",
+        methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
+    )
+    async def mcp_endpoint(request: Request) -> Response:
+        raw_body = b""
+        if request.method.upper() == "POST":
+            try:
+                raw_body = await _read_bounded_body(request, MAX_MCP_BODY_BYTES)
+            except PluginHttpError as err:
+                if err.status == 413:
+                    return JSONResponse(
+                        status_code=413,
+                        content={
+                            "jsonrpc": "2.0",
+                            "id": None,
+                            "error": {
+                                "code": -32600,
+                                "message": f"Payload exceeds {MAX_MCP_BODY_BYTES} byte limit",
+                                "data": {"code": "PAYLOAD_TOO_LARGE"},
+                            },
+                        },
+                        headers={"MCP-Protocol-Version": MCP_PROTOCOL_REVISION, "Cache-Control": "no-store"},
+                    )
+                return JSONResponse(
+                    status_code=400,
+                    content={
+                        "jsonrpc": "2.0",
+                        "id": None,
+                        "error": {
+                            "code": -32700,
+                            "message": err.message,
+                            "data": {"code": "PARSE_ERROR"},
+                        },
+                    },
+                    headers={"MCP-Protocol-Version": MCP_PROTOCOL_REVISION, "Cache-Control": "no-store"},
+                )
+
+        status_code, out_headers, payload = await mcp_server.handle_request_async(
+            method=request.method,
+            headers=dict(request.headers.items()),
+            raw_body=raw_body,
+        )
+        out_headers_clean = {k: v for k, v in out_headers.items() if k.lower() != "content-type"}
+        if payload is None:
+            return Response(status_code=status_code, headers=out_headers_clean)
+        return JSONResponse(status_code=status_code, content=payload, headers=out_headers_clean)
 
     @application.get("/admin/plugins")
     async def admin_list_plugins(request: Request) -> dict[str, Any]:

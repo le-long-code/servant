@@ -7,12 +7,20 @@ import {
   PLUGIN_SECURITY_LIMITS,
   PluginHttpError,
 } from './plugin-manager.mjs';
+import { createMcpHandler, MAX_MCP_BODY_BYTES } from './mcp-server.mjs';
 
 const MAX_UPLOAD_BODY_BYTES = PLUGIN_SECURITY_LIMITS.MAX_PLUGIN_ZIP_BYTES + 256 * 1024;
 
 export async function createFastifyApp(options = {}) {
   const pluginManager = createPluginManager(options);
   await pluginManager.init();
+  const mcpHandler = createMcpHandler({
+    pluginManager,
+    runtime: 'node-26-fastify',
+    tier: 'production',
+    getMcpToken: options.getMcpToken,
+    getAllowedOrigins: options.getAllowedOrigins,
+  });
 
   const app = Fastify({
     logger: false,
@@ -81,6 +89,66 @@ export async function createFastifyApp(options = {}) {
     status: 'ok',
     timestamp: new Date().toISOString(),
   }));
+
+  await app.register(async function mcpScope(scope) {
+    scope.removeContentTypeParser('application/json');
+    scope.addContentTypeParser('application/json', { parseAs: 'buffer', bodyLimit: MAX_MCP_BODY_BYTES }, (req, body, done) => {
+      done(null, body);
+    });
+    scope.addContentTypeParser('*', { parseAs: 'buffer', bodyLimit: MAX_MCP_BODY_BYTES }, (req, body, done) => {
+      done(null, body);
+    });
+    scope.setErrorHandler((err, req, reply) => {
+      if (err?.statusCode === 413 || err?.code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
+        return reply
+          .code(413)
+          .header('mcp-protocol-version', '2026-07-28')
+          .header('cache-control', 'no-store')
+          .send({
+            jsonrpc: '2.0',
+            id: null,
+            error: {
+              code: -32600,
+              message: `Payload exceeds ${MAX_MCP_BODY_BYTES} byte limit`,
+              data: { code: 'PAYLOAD_TOO_LARGE' },
+            },
+          });
+      }
+      return reply
+        .code(err?.statusCode || 500)
+        .header('mcp-protocol-version', '2026-07-28')
+        .header('cache-control', 'no-store')
+        .send({
+          jsonrpc: '2.0',
+          id: null,
+          error: {
+            code: -32603,
+            message: err?.message || 'Internal server error',
+          },
+        });
+    });
+
+    scope.all('/mcp', { bodyLimit: MAX_MCP_BODY_BYTES }, async (req, reply) => {
+      const rawBody = Buffer.isBuffer(req.body)
+        ? req.body
+        : typeof req.body === 'string'
+          ? Buffer.from(req.body, 'utf8')
+          : Buffer.alloc(0);
+      const mcpRes = await mcpHandler.handleRequest({
+        method: req.method,
+        headers: req.headers,
+        rawBody,
+      });
+      reply.code(mcpRes.status);
+      for (const [k, v] of Object.entries(mcpRes.headers)) {
+        reply.header(k, v);
+      }
+      if (mcpRes.body === null) {
+        return reply.send();
+      }
+      return reply.send(mcpRes.body);
+    });
+  });
 
   await app.register(async function adminPluginScope(admin) {
     admin.addHook('onRequest', async (req) => {

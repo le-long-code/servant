@@ -16,6 +16,8 @@ const DOC_FILES = [
   { id: 'plugin-manifest-schema', title: 'Plugin Manifest Schema (JSON)', path: 'docs/plugin-contract/manifest.schema.json' },
   { id: 'plugin-registry-schema', title: 'Plugin Registry Schema (JSON)', path: 'docs/plugin-contract/registry.schema.json' },
   { id: 'plugin-openapi', title: 'Plugin Control Plane (OpenAPI 3.1)', path: 'docs/plugin-contract/openapi.json' },
+  { id: 'mcp-ecosystem', title: 'MCP Ecosystem Contract (V2.4)', path: 'docs/MCP_ECOSYSTEM.md' },
+  { id: 'mcp-request-schema', title: 'MCP Request Schema (JSON)', path: 'docs/mcp-contract/mcp-request.schema.json' },
 ];
 
 export async function GET() {

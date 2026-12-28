@@ -16,8 +16,9 @@ import (
 	"github.com/gofiber/fiber/v2"
 )
 
-// NewFiberApp builds the Fiber v2 HTTP server with /admin/plugins/* control plane and single catch-all /p/:pluginId/*.
+// NewFiberApp builds the Fiber v2 HTTP server with /mcp, /admin/plugins/* control plane, and single catch-all /p/:pluginId/*.
 func NewFiberApp(pm *PluginManager) *fiber.App {
+	mcpServer := NewMCPServer(pm, MCPServerOptions{Runtime: "go-1.27-fiber", Tier: "production"})
 	app := fiber.New(fiber.Config{
 		DisableStartupMessage: true,
 		BodyLimit:             MaxUploadBodyBytes,
@@ -60,6 +61,30 @@ func NewFiberApp(pm *PluginManager) *fiber.App {
 			"status":    "ok",
 			"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
 		})
+	})
+
+	app.All("/mcp", func(c *fiber.Ctx) error {
+		headers := make(map[string]string)
+		c.Request().Header.VisitAll(func(k, v []byte) {
+			lk := strings.ToLower(string(k))
+			if prev, exists := headers[lk]; exists {
+				headers[lk] = prev + ", " + string(v)
+			} else {
+				headers[lk] = string(v)
+			}
+		})
+		resp := mcpServer.HandleRequest(c.UserContext(), c.Method(), headers, bytes.Clone(c.Body()))
+		for hk, hv := range resp.Headers {
+			c.Set(hk, hv)
+		}
+		if resp.Body == nil {
+			return c.SendStatus(resp.Status)
+		}
+		data, err := json.Marshal(resp.Body)
+		if err != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(mcpJSONRPCError(nil, -32603, "JSON encoding error", ""))
+		}
+		return c.Status(resp.Status).Send(data)
 	})
 
 	admin := app.Group("/admin/plugins", func(c *fiber.Ctx) error {

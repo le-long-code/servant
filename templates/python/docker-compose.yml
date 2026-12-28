@@ -7,6 +7,8 @@ services:
       - PORT=3000
       - PYTHONUNBUFFERED=1
       - ADMIN_TOKEN=${ADMIN_TOKEN:-}
+      - MCP_TOKEN=${MCP_TOKEN:-}
+      - MCP_ALLOWED_ORIGINS=${MCP_ALLOWED_ORIGINS:-}
     volumes:
       - servant_data:/app/data
     expose:

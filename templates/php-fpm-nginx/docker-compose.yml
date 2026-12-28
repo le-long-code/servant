@@ -5,6 +5,8 @@ services:
       dockerfile: Dockerfile
     environment:
       - ADMIN_TOKEN=${ADMIN_TOKEN:-}
+      - MCP_TOKEN=${MCP_TOKEN:-}
+      - MCP_ALLOWED_ORIGINS=${MCP_ALLOWED_ORIGINS:-}
     volumes:
       - servant_data:/app/data
     restart: unless-stopped
