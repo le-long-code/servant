@@ -1,0 +1,310 @@
+services:
+  servant-node:
+    build:
+      context: ./templates/node
+      dockerfile: Dockerfile
+    environment:
+      - PORT=3000
+      - NODE_ENV=production
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
+      - MCP_TOKEN=${MCP_TOKEN:-}
+      - MCP_ALLOWED_ORIGINS=${MCP_ALLOWED_ORIGINS:-}
+    volumes:
+      - servant_node_data:/app/data
+    expose:
+      - "3000"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+          cpus: "0.50"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  servant-node-fastify:
+    build:
+      context: ./templates/node-fastify
+      dockerfile: Dockerfile
+    environment:
+      - PORT=3000
+      - NODE_ENV=production
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
+      - MCP_TOKEN=${MCP_TOKEN:-}
+      - MCP_ALLOWED_ORIGINS=${MCP_ALLOWED_ORIGINS:-}
+    volumes:
+      - servant_node_fastify_data:/app/data
+    expose:
+      - "3000"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 192M
+          cpus: "0.75"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  servant-python:
+    build:
+      context: ./templates/python
+      dockerfile: Dockerfile
+    environment:
+      - PORT=3000
+      - PYTHONUNBUFFERED=1
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
+      - MCP_TOKEN=${MCP_TOKEN:-}
+      - MCP_ALLOWED_ORIGINS=${MCP_ALLOWED_ORIGINS:-}
+    volumes:
+      - servant_python_data:/app/data
+    expose:
+      - "3000"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+          cpus: "0.50"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3000/health')"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  servant-python-fastapi:
+    build:
+      context: ./templates/python-fastapi
+      dockerfile: Dockerfile
+    environment:
+      - PORT=3000
+      - PYTHONUNBUFFERED=1
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
+      - MCP_TOKEN=${MCP_TOKEN:-}
+      - MCP_ALLOWED_ORIGINS=${MCP_ALLOWED_ORIGINS:-}
+    volumes:
+      - servant_python_fastapi_data:/app/data
+    expose:
+      - "3000"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: "0.75"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3000/health')"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  servant-go:
+    build:
+      context: ./templates/go
+      dockerfile: Dockerfile
+    environment:
+      - PORT=3000
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
+      - MCP_TOKEN=${MCP_TOKEN:-}
+      - MCP_ALLOWED_ORIGINS=${MCP_ALLOWED_ORIGINS:-}
+    volumes:
+      - servant_go_data:/app/data
+    expose:
+      - "3000"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+          cpus: "0.25"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 3s
+
+  servant-go-fiber:
+    build:
+      context: ./templates/go-fiber
+      dockerfile: Dockerfile
+    environment:
+      - PORT=3000
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
+      - MCP_TOKEN=${MCP_TOKEN:-}
+      - MCP_ALLOWED_ORIGINS=${MCP_ALLOWED_ORIGINS:-}
+    volumes:
+      - servant_go_fiber_data:/app/data
+    expose:
+      - "3000"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 96M
+          cpus: "0.50"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 3s
+
+  servant-php:
+    build:
+      context: ./templates/php
+      dockerfile: Dockerfile
+    environment:
+      - PORT=3000
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
+      - MCP_TOKEN=${MCP_TOKEN:-}
+      - MCP_ALLOWED_ORIGINS=${MCP_ALLOWED_ORIGINS:-}
+    volumes:
+      - servant_php_data:/app/data
+    expose:
+      - "3000"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+          cpus: "0.50"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  servant-php-frankenphp:
+    build:
+      context: ./templates/php-frankenphp
+      dockerfile: Dockerfile
+    environment:
+      - PORT=3000
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
+      - MCP_TOKEN=${MCP_TOKEN:-}
+      - MCP_ALLOWED_ORIGINS=${MCP_ALLOWED_ORIGINS:-}
+    volumes:
+      - servant_php_frankenphp_data:/app/data
+    expose:
+      - "3000"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+          cpus: "0.50"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  servant-php-fpm:
+    build:
+      context: ./templates/php-fpm-nginx
+      dockerfile: Dockerfile
+    environment:
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
+      - MCP_TOKEN=${MCP_TOKEN:-}
+      - MCP_ALLOWED_ORIGINS=${MCP_ALLOWED_ORIGINS:-}
+    volumes:
+      - servant_php_fpm_data:/app/data
+    networks:
+      default:
+        aliases:
+          - php-fpm
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 96M
+          cpus: "0.50"
+    healthcheck:
+      test: ["CMD", "php-fpm", "-t"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  servant-php-fpm-nginx:
+    build:
+      context: ./templates/php-fpm-nginx
+      dockerfile: Dockerfile.nginx
+    depends_on:
+      servant-php-fpm:
+        condition: service_healthy
+    volumes:
+      - servant_php_fpm_data:/app/data:ro
+    expose:
+      - "3000"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+          cpus: "0.25"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  # Optional in-stack smoke test runner (internal Docker DNS; zero public ports required).
+  # Usage:
+  #   docker compose -f docker-compose.all.coolify.yml --profile test run --rm servant-smoke-runner
+  servant-smoke-runner:
+    profiles: ["test"]
+    build:
+      context: .
+      dockerfile: scripts/Dockerfile.smoke-runner
+    environment:
+      - MODE=remote
+      - VARIANT=${VARIANT:-all}
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
+      - MCP_TOKEN=${MCP_TOKEN:-}
+      - ALLOWED_ORIGIN=${ALLOWED_ORIGIN:-https://studio.example}
+      - SKIP_UNCONFIGURED=${SKIP_UNCONFIGURED:-1}
+      - REMOTE_URLS=${REMOTE_URLS:-node=http://servant-node:3000,node-fastify=http://servant-node-fastify:3000,python=http://servant-python:3000,python-fastapi=http://servant-python-fastapi:3000,go=http://servant-go:3000,go-fiber=http://servant-go-fiber:3000,php=http://servant-php:3000,php-frankenphp=http://servant-php-frankenphp:3000,php-fpm-nginx=http://servant-php-fpm-nginx:3000}
+    depends_on:
+      servant-node:
+        condition: service_healthy
+      servant-node-fastify:
+        condition: service_healthy
+      servant-python:
+        condition: service_healthy
+      servant-python-fastapi:
+        condition: service_healthy
+      servant-go:
+        condition: service_healthy
+      servant-go-fiber:
+        condition: service_healthy
+      servant-php:
+        condition: service_healthy
+      servant-php-frankenphp:
+        condition: service_healthy
+      servant-php-fpm-nginx:
+        condition: service_healthy
+
+volumes:
+  servant_node_data:
+  servant_node_fastify_data:
+  servant_python_data:
+  servant_python_fastapi_data:
+  servant_go_data:
+  servant_go_fiber_data:
+  servant_php_data:
+  servant_php_frankenphp_data:
+  servant_php_fpm_data:

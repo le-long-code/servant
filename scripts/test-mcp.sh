@@ -20,11 +20,14 @@ set -euo pipefail
 #  15. Upload + activate runtime fixture plugin via /admin/plugins/*, verify
 #      auto-exposed plugin_audit_webhook_status appears & invokes over MCP, then
 #      deactivate + uninstall and verify tool is removed.
+#  16. POST /mcp >1 MiB payload -> 413 JSON (PAYLOAD_TOO_LARGE)
 #
 # Usage:
 #   ./scripts/test-mcp.sh [variant]
 #   VARIANT=all MODE=auto ./scripts/test-mcp.sh
 #   MODE=host VARIANT=node ./scripts/test-mcp.sh
+#   MODE=remote REMOTE_BASE_DOMAIN=servant.example.com ADMIN_TOKEN=... MCP_TOKEN=... SKIP_UNCONFIGURED=1 ./scripts/test-mcp.sh all
+#   MODE=remote REMOTE_BASE_DOMAIN=servant.example.com ONLY_UNCONFIGURED=1 ./scripts/test-mcp.sh all
 #
 # Valid variants:
 #   all | stdlib | production | node | node-fastify | python | python-fastapi |
@@ -33,11 +36,22 @@ set -euo pipefail
 VARIANT="${1:-${VARIANT:-all}}"
 MODE="${MODE:-auto}"
 BASE_PORT="${BASE_PORT:-3350}"
-ADMIN_TOKEN="${ADMIN_TOKEN:-servant-admin-smoke-$(date +%s)-$$}"
-MCP_TOKEN="${MCP_TOKEN:-servant-mcp-smoke-$(date +%s)-$$}"
-ALLOWED_ORIGIN="https://studio.example"
+ADMIN_TOKEN="${ADMIN_TOKEN:-}"
+MCP_TOKEN="${MCP_TOKEN:-}"
+ALLOWED_ORIGIN="${ALLOWED_ORIGIN:-https://studio.example}"
 DISALLOWED_ORIGIN="https://evil.example"
 PROTOCOL_VERSION="2026-07-28"
+REMOTE_BASE_DOMAIN="${REMOTE_BASE_DOMAIN:-}"
+REMOTE_SCHEME="${REMOTE_SCHEME:-https}"
+REMOTE_URLS="${REMOTE_URLS:-}"
+REMOTE_INSECURE="${REMOTE_INSECURE:-0}"
+SKIP_UNCONFIGURED="${SKIP_UNCONFIGURED:-0}"
+ONLY_UNCONFIGURED="${ONLY_UNCONFIGURED:-0}"
+
+if [ "${MODE}" != "remote" ]; then
+  ADMIN_TOKEN="${ADMIN_TOKEN:-servant-admin-smoke-$(date +%s)-$$}"
+  MCP_TOKEN="${MCP_TOKEN:-servant-mcp-smoke-$(date +%s)-$$}"
+fi
 
 STDLIB_VARIANTS=("node" "python" "go" "php")
 PROD_VARIANTS=("node-fastify" "python-fastapi" "go-fiber" "php-frankenphp" "php-fpm-nginx")
@@ -70,9 +84,16 @@ if [ "${MODE}" = "auto" ]; then
   fi
 fi
 
-if [ "${MODE}" != "docker" ] && [ "${MODE}" != "host" ]; then
-  echo "Invalid MODE '${MODE}'. Expected auto, docker, or host." >&2
+if [ "${MODE}" != "docker" ] && [ "${MODE}" != "host" ] && [ "${MODE}" != "remote" ]; then
+  echo "Invalid MODE '${MODE}'. Expected auto, docker, host, or remote." >&2
   exit 2
+fi
+
+if [ "${MODE}" = "remote" ] && [ "${ONLY_UNCONFIGURED}" != "1" ]; then
+  if [ -z "${ADMIN_TOKEN}" ] || [ -z "${MCP_TOKEN}" ]; then
+    echo "ADMIN_TOKEN and MCP_TOKEN must be set for MODE=remote (or set ONLY_UNCONFIGURED=1 for the 503 check)." >&2
+    exit 2
+  fi
 fi
 
 if ! command -v curl >/dev/null 2>&1; then
@@ -148,11 +169,51 @@ fixture_for_variant() {
   esac
 }
 
+resolve_remote_url() {
+  local variant="$1"
+  local upper
+  upper=$(printf '%s' "${variant}" | tr '[:lower:]-' '[:upper:]_')
+  local env_name="REMOTE_URL_${upper}"
+  local explicit="${!env_name:-}"
+  if [ -n "${explicit}" ]; then
+    printf '%s' "${explicit%/}"
+    return 0
+  fi
+
+  if [ -n "${REMOTE_URLS}" ]; then
+    local old_ifs="${IFS}"
+    IFS=','
+    for entry in ${REMOTE_URLS}; do
+      entry="${entry#"${entry%%[![:space:]]*}"}"
+      entry="${entry%"${entry##*[![:space:]]}"}"
+      local key="${entry%%=*}"
+      local val="${entry#*=}"
+      if [ "${key}" = "${variant}" ] && [ -n "${val}" ] && [ "${val}" != "${entry}" ]; then
+        IFS="${old_ifs}"
+        printf '%s' "${val%/}"
+        return 0
+      fi
+    done
+    IFS="${old_ifs}"
+  fi
+
+  if [ -n "${REMOTE_BASE_DOMAIN}" ]; then
+    printf '%s://%s.%s' "${REMOTE_SCHEME}" "${variant}" "${REMOTE_BASE_DOMAIN#.}"
+    return 0
+  fi
+
+  return 1
+}
+
 wait_for_health() {
   local base_url="$1"
   local attempts=60
+  local -a extra=()
+  if [ "${REMOTE_INSECURE}" = "1" ]; then
+    extra+=(-k)
+  fi
   for ((n=1; n<=attempts; n++)); do
-    if curl -sf "${base_url}/health" >/dev/null 2>&1; then
+    if curl "${extra[@]}" -sf "${base_url}/health" >/dev/null 2>&1; then
       return 0
     fi
     sleep 0.25
@@ -171,6 +232,9 @@ http_call() {
   local hdr_file="$8"
 
   local -a args=(-sS -D "${hdr_file}" -o "${out_file}" -w "%{http_code}" -X "${method}")
+  if [ "${REMOTE_INSECURE}" = "1" ]; then
+    args+=(-k)
+  fi
   if [ -n "${auth_header}" ]; then
     args+=(-H "Authorization: ${auth_header}")
   fi
@@ -345,6 +409,17 @@ run_mcp_smoke() {
     echo "  [FAIL] ${variant}: plugin_audit_webhook_status still listed after uninstall" >&2
     return 1
   fi
+
+  # 16. Oversized >1 MiB payload returns HTTP 413 JSON (not proxy HTML error page)
+  local big_file="${work_dir}/oversized.json"
+  {
+    printf '{"jsonrpc":"2.0","id":11,"method":"ping","params":{"pad":"'
+    head -c 1048577 /dev/zero | tr '\0' 'a'
+    printf '"}}'
+  } > "${big_file}"
+  code=$(http_call POST "${base_url}/mcp" "${mcp_bearer}" "application/json" "" "@${big_file}" "${resp}" "${hdr}") || return 1
+  assert_status "${variant} oversized >1MiB payload" "413" "${code}" "${resp}" || return 1
+  assert_body_regex "${variant} oversized error code" '"PAYLOAD_TOO_LARGE"' "${resp}" || return 1
 }
 
 run_docker_variant() {
@@ -543,6 +618,38 @@ run_host_variant() {
   wait "${pid}" >/dev/null 2>&1 || true
 }
 
+run_remote_variant() {
+  local variant="$1"
+  local valid_zip="$2"
+  local work_dir="$3"
+  local base_url
+
+  if ! base_url=$(resolve_remote_url "${variant}"); then
+    return 2
+  fi
+  if ! wait_for_health "${base_url}"; then
+    echo "  [FAIL] ${variant} remote endpoint failed /health (${base_url})" >&2
+    return 1
+  fi
+
+  if [ "${ONLY_UNCONFIGURED}" = "1" ]; then
+    run_unconfigured_check "${variant}" "${base_url}" "${work_dir}" || return 1
+    return 0
+  fi
+
+  if [ "${SKIP_UNCONFIGURED}" != "1" ]; then
+    run_unconfigured_check "${variant}" "${base_url}" "${work_dir}" || return 1
+  fi
+
+  run_mcp_smoke "${variant}" "${base_url}" "${valid_zip}" "${work_dir}" || {
+    local tmp_resp="${work_dir}/cleanup.json"
+    local tmp_hdr="${work_dir}/cleanup.hdr"
+    http_call POST "${base_url}/admin/plugins/audit-webhook/deactivate" "Bearer ${ADMIN_TOKEN}" "" "" "" "${tmp_resp}" "${tmp_hdr}" >/dev/null 2>&1 || true
+    http_call DELETE "${base_url}/admin/plugins/audit-webhook" "Bearer ${ADMIN_TOKEN}" "" "" "" "${tmp_resp}" "${tmp_hdr}" >/dev/null 2>&1 || true
+    return 1
+  }
+}
+
 echo "SERVANT Cross-Runtime MCP Smoke Suite (variant=${VARIANT}, mode=${MODE}, protocol=${PROTOCOL_VERSION})"
 echo "--------------------------------------------------------------------------------"
 
@@ -559,10 +666,31 @@ for idx in "${!TARGETS[@]}"; do
 
   if [ "${MODE}" = "docker" ]; then
     if run_docker_variant "${rt}" "${port}" "${valid_zip}" "${work_dir}"; then
-      printf "  [PASS] %-16s (docker, 15/15 assertions passed)\n" "${rt}"
+      printf "  [PASS] %-16s (docker, 16/16 assertions passed)\n" "${rt}"
       PASSED=$((PASSED + 1))
     else
       printf "  [FAIL] %-16s (docker MCP smoke failed)\n" "${rt}" >&2
+      FAILED=$((FAILED + 1))
+    fi
+  elif [ "${MODE}" = "remote" ]; then
+    set +e
+    run_remote_variant "${rt}" "${valid_zip}" "${work_dir}"
+    rc=$?
+    set -e
+    if [ "${rc}" -eq 0 ]; then
+      if [ "${ONLY_UNCONFIGURED}" = "1" ]; then
+        printf "  [PASS] %-16s (remote, 503 unconfigured check passed)\n" "${rt}"
+      elif [ "${SKIP_UNCONFIGURED}" = "1" ]; then
+        printf "  [PASS] %-16s (remote, 15/15 configured assertions passed)\n" "${rt}"
+      else
+        printf "  [PASS] %-16s (remote, 16/16 assertions passed)\n" "${rt}"
+      fi
+      PASSED=$((PASSED + 1))
+    elif [ "${rc}" -eq 2 ]; then
+      printf "  [SKIP] %-16s (no remote URL configured; set REMOTE_BASE_DOMAIN, REMOTE_URLS, or REMOTE_URL_*)\n" "${rt}"
+      SKIPPED=$((SKIPPED + 1))
+    else
+      printf "  [FAIL] %-16s (remote MCP smoke failed)\n" "${rt}" >&2
       FAILED=$((FAILED + 1))
     fi
   else
@@ -571,7 +699,7 @@ for idx in "${!TARGETS[@]}"; do
     rc=$?
     set -e
     if [ "${rc}" -eq 0 ]; then
-      printf "  [PASS] %-16s (host, 15/15 assertions passed)\n" "${rt}"
+      printf "  [PASS] %-16s (host, 16/16 assertions passed)\n" "${rt}"
       PASSED=$((PASSED + 1))
     elif [ "${rc}" -eq 2 ]; then
       printf "  [SKIP] %-16s (requires Docker / local toolchain; run MODE=docker ./scripts/test-mcp.sh %s)\n" "${rt}" "${rt}"

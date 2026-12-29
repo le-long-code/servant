@@ -255,6 +255,18 @@ export const ENV_VAR_REFERENCE: EnvVarDoc[] = [
     description: 'High-entropy Bearer token (e.g. openssl rand -hex 32). When unset/blank, /admin/plugins/* fails closed with HTTP 503.',
   },
   {
+    name: 'MCP_TOKEN',
+    scope: 'Container Runtime',
+    required: 'Required for /mcp',
+    description: 'Separate Bearer token for stateless POST /mcp (never reuse ADMIN_TOKEN). Fails closed with HTTP 503 MCP_TOKEN_UNCONFIGURED when unset.',
+  },
+  {
+    name: 'MCP_ALLOWED_ORIGINS',
+    scope: 'Container Runtime',
+    required: 'Optional (browser clients)',
+    description: 'Comma-separated browser Origin allowlist for /mcp (returns 403 ORIGIN_NOT_ALLOWED on mismatch; empty Origin allowed for CLI/server-to-server).',
+  },
+  {
     name: 'SERVANT_DATA_DIR',
     scope: 'Container Runtime',
     required: 'Optional (default /app/data)',
@@ -547,17 +559,22 @@ VARIANT=all REQUESTS=200 ./scripts/benchmark.sh`,
     title: 'Coolify Deployment, Persistence & Security',
     shortTitle: 'Coolify & Security',
     audience: 'Platform Operators',
-    updatedAt: 'Dec 2026 · V2.2.2 Hardened',
+    updatedAt: 'Dec 2026 · V2.4 Hardened',
     summary:
-      'Deploy single templates or multi-runtime SERVANT stacks on Coolify v4+ with isolated `/app/data` volumes, `php-fpm` FastCGI aliases, and fail-closed `ADMIN_TOKEN` auth.',
+      'Deploy single templates, split stacks, or all 9 SERVANT servers together (`docker-compose.all.coolify.yml`) with isolated `/app/data` volumes, fail-closed `ADMIN_TOKEN` + `MCP_TOKEN`, and dual-mode smoke tests.',
     keywords: [
       'coolify',
       'docker-compose',
+      'all-servers',
       'expose',
       'volume',
       'admin_token',
+      'mcp_token',
+      'remote',
       '503',
       '401',
+      '403',
+      '413',
       'webhook',
       'ssrf',
       'php-fpm',
@@ -565,34 +582,61 @@ VARIANT=all REQUESTS=200 ./scripts/benchmark.sh`,
     sections: [
       {
         id: 'compose-patterns',
-        title: 'Single-Template vs. Multi-Runtime Compose Stacks',
+        title: 'Single-Template, Split, & All-9-Servers Compose Stacks',
         summary:
-          'SERVANT provides both per-template `templates/<variant>/docker-compose.yml` files and root multi-runtime Compose stacks (`docker-compose.coolify.yml` for Stdlib, `docker-compose.production.coolify.yml` for Production).',
+          'SERVANT provides per-template Compose files, split stacks (`docker-compose.coolify.yml` and `docker-compose.production.coolify.yml`), and a combined all-9-servers test stack (`docker-compose.all.coolify.yml`, 10 containers).',
         paragraphs: [
           'Every Compose file uses `expose: ["3000"]` instead of host port bindings (`3000:3000`) so Coolify Traefik/Caddy can route multiple SERVANT services on one VPS without port collisions.',
-          'In `docker-compose.production.coolify.yml`, `servant-php-fpm` declares a `php-fpm` network alias so `templates/php-fpm-nginx/nginx.conf` (`fastcgi_pass php-fpm:9000;`) resolves automatically.',
+          'In `docker-compose.production.coolify.yml` and `docker-compose.all.coolify.yml`, `servant-php-fpm` declares a `php-fpm` network alias and healthcheck dependency so `nginx` never races cold starts.',
         ],
         bullets: [
-          'Isolated Named Volumes: Root multi-runtime stacks mount per-service volumes (`servant_<variant>_data:/app/data`) so Node, Python, Go, and PHP never clobber each other’s registry.json.',
+          'Isolated Named Volumes: Multi-runtime stacks mount per-service volumes (`servant_<variant>_data:/app/data`) so Node, Python, Go, and PHP never clobber each other’s registry.json.',
           'PHP-FPM + Nginx Sidecar: php-fpm mounts /app/data read-write while Nginx mounts /app/data:ro read-only.',
-          'Cost Density: On a 4 GB Hetzner CX22 ($4.50/mo) or 1 GB Coolify VPS ($5.00/mo), Stdlib Go containers take ~$0.10–$0.21/mo share each with zero serverless cold starts.',
+          'All-Servers Ceiling: All 9 variants combined cap at ~1.22 GiB RAM / 4.75 vCPU across 10 containers (idle usage is far lower).',
         ],
       },
       {
         id: 'admin-token-hardening',
-        title: 'Fail-Closed ADMIN_TOKEN & Webhook Security',
+        title: 'Fail-Closed ADMIN_TOKEN, MCP_TOKEN & Webhook Security',
         summary:
-          'Every `/admin/plugins/*` route compares `Authorization: Bearer <ADMIN_TOKEN>` in constant time and fails closed with HTTP `503 ADMIN_TOKEN_UNCONFIGURED` when unset.',
+          'Every `/admin/plugins/*` route uses `ADMIN_TOKEN` and every `POST /mcp` route uses a separate `MCP_TOKEN` — both fail closed with HTTP `503` when unset.',
         paragraphs: [
-          'Public routes (`/` and `/health`) stay online even when `ADMIN_TOKEN` is blank. Before uploading plugins in Coolify, generate a 32-byte secret and save it in Coolify Environment Variables.',
-          'When registering Coolify deployment webhooks in SERVANT Studio, `validateWebhookUrl` enforces valid `https://` (or `http://` only when explicitly permitted by non-private host checks) and blocks loopback/RFC-1918/metadata IP ranges to prevent SSRF.',
+          'Public routes (`/` and `/health`) stay online even when tokens are blank. Generate two separate 32-byte secrets before enabling plugins and MCP in Coolify.',
+          'When registering Coolify deployment webhooks in SERVANT Studio, `validateWebhookUrl` enforces valid `https://` and blocks loopback/RFC-1918/metadata IP ranges to prevent SSRF.',
         ],
         codeBlocks: [
           {
-            label: 'Generate High-Entropy ADMIN_TOKEN for Coolify',
+            label: 'Generate Separate High-Entropy Secrets for Coolify',
             language: 'bash',
-            code: `# Paste output into Coolify -> Environment Variables -> ADMIN_TOKEN
-openssl rand -hex 32`,
+            code: `# Paste each output into Coolify -> Environment Variables
+ADMIN_TOKEN=$(openssl rand -hex 32)
+MCP_TOKEN=$(openssl rand -hex 32)`,
+          },
+        ],
+      },
+      {
+        id: 'coolify-dual-mode-testing',
+        title: 'Dual-Mode Testing (In-Stack Profile & Remote Wildcard HTTPS)',
+        summary:
+          'Verify all 9 servers internally over Docker DNS via `profiles: ["test"]` or externally behind Coolify Traefik via `MODE=remote`.',
+        paragraphs: [
+          'Use wildcard subdomains (`<variant>.<base>`) so root-relative routes (`/health`, `/mcp`, `/admin/plugins/*`, `/p/<id>/*`) and `MCP_ALLOWED_ORIGINS` match standalone deployments without Traefik `StripPrefix` side effects.',
+          'Run `ONLY_UNCONFIGURED=1` before setting `MCP_TOKEN` to verify fail-closed `503`, then set `MCP_TOKEN`, redeploy, and run `SKIP_UNCONFIGURED=1` for the full configured plugin + MCP suites (including `413` >1 MiB JSON fidelity).',
+        ],
+        codeBlocks: [
+          {
+            label: 'External Wildcard HTTPS & Internal Compose Test Commands',
+            language: 'bash',
+            code: `# Phase 1: Confirm fail-closed 503 with MCP_TOKEN unset
+MODE=remote REMOTE_BASE_DOMAIN=servant.example.com ONLY_UNCONFIGURED=1 ./scripts/test-mcp.sh all
+
+# Phase 2: Full suites after setting distinct ADMIN_TOKEN + MCP_TOKEN
+MODE=remote REMOTE_BASE_DOMAIN=servant.example.com ADMIN_TOKEN="$ADMIN_TOKEN" ./scripts/test-plugins.sh all
+MODE=remote REMOTE_BASE_DOMAIN=servant.example.com ADMIN_TOKEN="$ADMIN_TOKEN" MCP_TOKEN="$MCP_TOKEN" SKIP_UNCONFIGURED=1 ./scripts/test-mcp.sh all
+
+# Alternative: Internal-only Docker network runner (zero public DNS)
+ADMIN_TOKEN="$ADMIN_TOKEN" MCP_TOKEN="$MCP_TOKEN" \\
+  docker compose -f docker-compose.all.coolify.yml --profile test run --rm servant-smoke-runner`,
           },
         ],
       },

@@ -1,0 +1,10 @@
+FROM alpine:3.21
+
+RUN apk add --no-cache bash curl grep ca-certificates coreutils
+
+WORKDIR /workspace
+COPY scripts/test-plugins.sh scripts/test-mcp.sh ./scripts/
+COPY docs/plugin-contract/fixtures/zips ./docs/plugin-contract/fixtures/zips
+RUN chmod +x ./scripts/test-plugins.sh ./scripts/test-mcp.sh
+
+CMD ["bash", "-euo", "pipefail", "-c", "./scripts/test-plugins.sh \"${VARIANT:-all}\" && ./scripts/test-mcp.sh \"${VARIANT:-all}\""]

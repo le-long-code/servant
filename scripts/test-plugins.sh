@@ -12,6 +12,8 @@ set -euo pipefail
 #   ./scripts/test-plugins.sh [variant]
 #   VARIANT=all MODE=auto ./scripts/test-plugins.sh
 #   MODE=host ./scripts/test-plugins.sh node
+#   MODE=remote REMOTE_BASE_DOMAIN=servant.example.com ADMIN_TOKEN=... ./scripts/test-plugins.sh all
+#   MODE=remote REMOTE_URLS="node=http://servant-node:3000,..." ADMIN_TOKEN=... ./scripts/test-plugins.sh all
 #
 # Valid variants:
 #   all | stdlib | production | node | node-fastify | python | python-fastapi |
@@ -20,7 +22,15 @@ set -euo pipefail
 VARIANT="${1:-${VARIANT:-all}}"
 MODE="${MODE:-auto}"
 BASE_PORT="${BASE_PORT:-3250}"
-ADMIN_TOKEN="${ADMIN_TOKEN:-servant-smoke-$(date +%s)-$$}"
+ADMIN_TOKEN="${ADMIN_TOKEN:-}"
+REMOTE_BASE_DOMAIN="${REMOTE_BASE_DOMAIN:-}"
+REMOTE_SCHEME="${REMOTE_SCHEME:-https}"
+REMOTE_URLS="${REMOTE_URLS:-}"
+REMOTE_INSECURE="${REMOTE_INSECURE:-0}"
+
+if [ "${MODE}" != "remote" ] && [ -z "${ADMIN_TOKEN}" ]; then
+  ADMIN_TOKEN="servant-smoke-$(date +%s)-$$"
+fi
 
 STDLIB_VARIANTS=("node" "python" "go" "php")
 PROD_VARIANTS=("node-fastify" "python-fastapi" "go-fiber" "php-frankenphp" "php-fpm-nginx")
@@ -53,8 +63,13 @@ if [ "${MODE}" = "auto" ]; then
   fi
 fi
 
-if [ "${MODE}" != "docker" ] && [ "${MODE}" != "host" ]; then
-  echo "Invalid MODE '${MODE}'. Expected auto, docker, or host." >&2
+if [ "${MODE}" != "docker" ] && [ "${MODE}" != "host" ] && [ "${MODE}" != "remote" ]; then
+  echo "Invalid MODE '${MODE}'. Expected auto, docker, host, or remote." >&2
+  exit 2
+fi
+
+if [ "${MODE}" = "remote" ] && [ -z "${ADMIN_TOKEN}" ]; then
+  echo "ADMIN_TOKEN must be set when running scripts/test-plugins.sh with MODE=remote." >&2
   exit 2
 fi
 
@@ -137,11 +152,51 @@ fixture_for_variant() {
   esac
 }
 
+resolve_remote_url() {
+  local variant="$1"
+  local upper
+  upper=$(printf '%s' "${variant}" | tr '[:lower:]-' '[:upper:]_')
+  local env_name="REMOTE_URL_${upper}"
+  local explicit="${!env_name:-}"
+  if [ -n "${explicit}" ]; then
+    printf '%s' "${explicit%/}"
+    return 0
+  fi
+
+  if [ -n "${REMOTE_URLS}" ]; then
+    local old_ifs="${IFS}"
+    IFS=','
+    for entry in ${REMOTE_URLS}; do
+      entry="${entry#"${entry%%[![:space:]]*}"}"
+      entry="${entry%"${entry##*[![:space:]]}"}"
+      local key="${entry%%=*}"
+      local val="${entry#*=}"
+      if [ "${key}" = "${variant}" ] && [ -n "${val}" ] && [ "${val}" != "${entry}" ]; then
+        IFS="${old_ifs}"
+        printf '%s' "${val%/}"
+        return 0
+      fi
+    done
+    IFS="${old_ifs}"
+  fi
+
+  if [ -n "${REMOTE_BASE_DOMAIN}" ]; then
+    printf '%s://%s.%s' "${REMOTE_SCHEME}" "${variant}" "${REMOTE_BASE_DOMAIN#.}"
+    return 0
+  fi
+
+  return 1
+}
+
 wait_for_health() {
   local base_url="$1"
   local attempts=60
+  local -a extra=()
+  if [ "${REMOTE_INSECURE}" = "1" ]; then
+    extra+=(-k)
+  fi
   for ((n=1; n<=attempts; n++)); do
-    if curl -sf "${base_url}/health" >/dev/null 2>&1; then
+    if curl "${extra[@]}" -sf "${base_url}/health" >/dev/null 2>&1; then
       return 0
     fi
     sleep 0.25
@@ -158,6 +213,9 @@ http_call() {
   local out_file="$6"
 
   local -a args=(-sS -o "${out_file}" -w "%{http_code}" -X "${method}")
+  if [ "${REMOTE_INSECURE}" = "1" ]; then
+    args+=(-k)
+  fi
   if [ -n "${auth_header}" ]; then
     args+=(-H "Authorization: ${auth_header}")
   fi
@@ -208,61 +266,61 @@ run_http_smoke() {
 
   # 1. Health check
   local code
-  code=$(http_call GET "${base_url}/health" "" "" "" "${resp}")
-  assert_status "${variant} GET /health" "200" "${code}" "${resp}"
+  code=$(http_call GET "${base_url}/health" "" "" "" "${resp}") || return 1
+  assert_status "${variant} GET /health" "200" "${code}" "${resp}" || return 1
 
   # 2. Fail-closed admin auth without token
-  code=$(http_call GET "${base_url}/admin/plugins" "" "" "" "${resp}")
-  assert_status "${variant} unauthenticated GET /admin/plugins" "401" "${code}" "${resp}"
-  assert_body_regex "${variant} unauthenticated code" '"UNAUTHORIZED"' "${resp}"
+  code=$(http_call GET "${base_url}/admin/plugins" "" "" "" "${resp}") || return 1
+  assert_status "${variant} unauthenticated GET /admin/plugins" "401" "${code}" "${resp}" || return 1
+  assert_body_regex "${variant} unauthenticated code" '"UNAUTHORIZED"' "${resp}" || return 1
 
   # 3. Adversarial Zip Slip rejection
-  code=$(http_call POST "${base_url}/admin/plugins/upload" "${bearer}" "application/zip" "@${ZIP_SLIP_FIXTURE}" "${resp}")
-  assert_status "${variant} Zip Slip upload" "400" "${code}" "${resp}"
-  assert_body_regex "${variant} Zip Slip code" '"ZIP_SLIP_DETECTED"' "${resp}"
+  code=$(http_call POST "${base_url}/admin/plugins/upload" "${bearer}" "application/zip" "@${ZIP_SLIP_FIXTURE}" "${resp}") || return 1
+  assert_status "${variant} Zip Slip upload" "400" "${code}" "${resp}" || return 1
+  assert_body_regex "${variant} Zip Slip code" '"ZIP_SLIP_DETECTED"' "${resp}" || return 1
 
   # 4. Upload valid runtime plugin ZIP -> 201 inactive
-  code=$(http_call POST "${base_url}/admin/plugins/upload" "${bearer}" "application/zip" "@${valid_zip}" "${resp}")
-  assert_status "${variant} valid ZIP upload" "201" "${code}" "${resp}"
-  assert_body_regex "${variant} upload status inactive" '"inactive"' "${resp}"
+  code=$(http_call POST "${base_url}/admin/plugins/upload" "${bearer}" "application/zip" "@${valid_zip}" "${resp}") || return 1
+  assert_status "${variant} valid ZIP upload" "201" "${code}" "${resp}" || return 1
+  assert_body_regex "${variant} upload status inactive" '"inactive"' "${resp}" || return 1
 
   # 5. Invoke while inactive -> 404
-  code=$(http_call GET "${base_url}/p/audit-webhook/status" "" "" "" "${resp}")
-  assert_status "${variant} inactive dispatch blocked" "404" "${code}" "${resp}"
+  code=$(http_call GET "${base_url}/p/audit-webhook/status" "" "" "" "${resp}") || return 1
+  assert_status "${variant} inactive dispatch blocked" "404" "${code}" "${resp}" || return 1
 
   # 6. Activate -> 200
-  code=$(http_call POST "${base_url}/admin/plugins/audit-webhook/activate" "${bearer}" "application/json" '{"version":"1.0.0"}' "${resp}")
-  assert_status "${variant} activate plugin" "200" "${code}" "${resp}"
-  assert_body_regex "${variant} active status" '"active"' "${resp}"
+  code=$(http_call POST "${base_url}/admin/plugins/audit-webhook/activate" "${bearer}" "application/json" '{"version":"1.0.0"}' "${resp}") || return 1
+  assert_status "${variant} activate plugin" "200" "${code}" "${resp}" || return 1
+  assert_body_regex "${variant} active status" '"active"' "${resp}" || return 1
 
   # 7. Invoke GET /p/audit-webhook/status -> 200
-  code=$(http_call GET "${base_url}/p/audit-webhook/status" "" "" "" "${resp}")
-  assert_status "${variant} GET /p/audit-webhook/status" "200" "${code}" "${resp}"
-  assert_body_regex "${variant} status ok:true" '"ok"[[:space:]]*:[[:space:]]*true' "${resp}"
+  code=$(http_call GET "${base_url}/p/audit-webhook/status" "" "" "" "${resp}") || return 1
+  assert_status "${variant} GET /p/audit-webhook/status" "200" "${code}" "${resp}" || return 1
+  assert_body_regex "${variant} status ok:true" '"ok"[[:space:]]*:[[:space:]]*true' "${resp}" || return 1
 
   # 8. Invoke POST /p/audit-webhook/ingest -> 200
-  code=$(http_call POST "${base_url}/p/audit-webhook/ingest" "" "application/json" '{"event":"smoke.test"}' "${resp}")
-  assert_status "${variant} POST /p/audit-webhook/ingest" "200" "${code}" "${resp}"
-  assert_body_regex "${variant} ingest accepted:true" '"accepted"[[:space:]]*:[[:space:]]*true' "${resp}"
+  code=$(http_call POST "${base_url}/p/audit-webhook/ingest" "" "application/json" '{"event":"smoke.test"}' "${resp}") || return 1
+  assert_status "${variant} POST /p/audit-webhook/ingest" "200" "${code}" "${resp}" || return 1
+  assert_body_regex "${variant} ingest accepted:true" '"accepted"[[:space:]]*:[[:space:]]*true' "${resp}" || return 1
 
   # 9. Deactivate -> 200
-  code=$(http_call POST "${base_url}/admin/plugins/audit-webhook/deactivate" "${bearer}" "" "" "${resp}")
-  assert_status "${variant} deactivate plugin" "200" "${code}" "${resp}"
+  code=$(http_call POST "${base_url}/admin/plugins/audit-webhook/deactivate" "${bearer}" "" "" "${resp}") || return 1
+  assert_status "${variant} deactivate plugin" "200" "${code}" "${resp}" || return 1
 
   # 10. Confirm unmounted after deactivate -> 404
-  code=$(http_call GET "${base_url}/p/audit-webhook/status" "" "" "" "${resp}")
-  assert_status "${variant} post-deactivate dispatch blocked" "404" "${code}" "${resp}"
+  code=$(http_call GET "${base_url}/p/audit-webhook/status" "" "" "" "${resp}") || return 1
+  assert_status "${variant} post-deactivate dispatch blocked" "404" "${code}" "${resp}" || return 1
 
   # 11. Uninstall -> 200
-  code=$(http_call DELETE "${base_url}/admin/plugins/audit-webhook" "${bearer}" "" "" "${resp}")
-  assert_status "${variant} uninstall plugin" "200" "${code}" "${resp}"
+  code=$(http_call DELETE "${base_url}/admin/plugins/audit-webhook" "${bearer}" "" "" "${resp}") || return 1
+  assert_status "${variant} uninstall plugin" "200" "${code}" "${resp}" || return 1
 
   # 12. Confirm removed from route table & registry -> 404 + absent from registry
-  code=$(http_call GET "${base_url}/p/audit-webhook/status" "" "" "" "${resp}")
-  assert_status "${variant} post-uninstall dispatch blocked" "404" "${code}" "${resp}"
+  code=$(http_call GET "${base_url}/p/audit-webhook/status" "" "" "" "${resp}") || return 1
+  assert_status "${variant} post-uninstall dispatch blocked" "404" "${code}" "${resp}" || return 1
 
-  code=$(http_call GET "${base_url}/admin/plugins" "${bearer}" "" "" "${resp}")
-  assert_status "${variant} post-uninstall GET /admin/plugins" "200" "${code}" "${resp}"
+  code=$(http_call GET "${base_url}/admin/plugins" "${bearer}" "" "" "${resp}") || return 1
+  assert_status "${variant} post-uninstall GET /admin/plugins" "200" "${code}" "${resp}" || return 1
   if grep -q '"audit-webhook"' "${resp}"; then
     echo "  [FAIL] ${variant}: audit-webhook still present in registry after uninstall" >&2
     return 1
@@ -412,6 +470,28 @@ run_host_variant() {
   wait "${pid}" >/dev/null 2>&1 || true
 }
 
+run_remote_variant() {
+  local variant="$1"
+  local valid_zip="$2"
+  local work_dir="$3"
+  local base_url
+
+  if ! base_url=$(resolve_remote_url "${variant}"); then
+    return 2
+  fi
+  if ! wait_for_health "${base_url}"; then
+    echo "  [FAIL] ${variant} remote endpoint failed /health (${base_url})" >&2
+    return 1
+  fi
+  run_http_smoke "${variant}" "${base_url}" "${valid_zip}" "${work_dir}" || {
+    # Best-effort cleanup of fixture plugin if smoke aborted mid-lifecycle
+    local tmp_resp="${work_dir}/cleanup.json"
+    http_call POST "${base_url}/admin/plugins/audit-webhook/deactivate" "Bearer ${ADMIN_TOKEN}" "" "" "${tmp_resp}" >/dev/null 2>&1 || true
+    http_call DELETE "${base_url}/admin/plugins/audit-webhook" "Bearer ${ADMIN_TOKEN}" "" "" "${tmp_resp}" >/dev/null 2>&1 || true
+    return 1
+  }
+}
+
 echo "SERVANT Cross-Runtime Plugin Smoke Suite (variant=${VARIANT}, mode=${MODE})"
 echo "--------------------------------------------------------------------------------"
 
@@ -432,6 +512,21 @@ for idx in "${!TARGETS[@]}"; do
       PASSED=$((PASSED + 1))
     else
       printf "  [FAIL] %-16s (docker smoke failed)\n" "${rt}" >&2
+      FAILED=$((FAILED + 1))
+    fi
+  elif [ "${MODE}" = "remote" ]; then
+    set +e
+    run_remote_variant "${rt}" "${valid_zip}" "${work_dir}"
+    rc=$?
+    set -e
+    if [ "${rc}" -eq 0 ]; then
+      printf "  [PASS] %-16s (remote, 12/12 assertions passed)\n" "${rt}"
+      PASSED=$((PASSED + 1))
+    elif [ "${rc}" -eq 2 ]; then
+      printf "  [SKIP] %-16s (no remote URL configured; set REMOTE_BASE_DOMAIN, REMOTE_URLS, or REMOTE_URL_*)\n" "${rt}"
+      SKIPPED=$((SKIPPED + 1))
+    else
+      printf "  [FAIL] %-16s (remote smoke failed)\n" "${rt}" >&2
       FAILED=$((FAILED + 1))
     fi
   else

@@ -52,3 +52,9 @@ Each Compose file sets explicit `deploy.resources.limits` so a runaway agent wor
 - **PHP 8.6 (`PHP-FPM + Nginx`)**: `96M` FPM + `64M` Nginx (`160M` total) / `0.75` CPU
 - **Node.js 26 LTS (`Fastify 5` + `worker_threads`)**: `192M` RAM / `0.75` CPU
 - **Python 3.15 (`FastAPI + Uvicorn`)**: `256M` RAM / `0.75` CPU
+
+## Testing All 9 Servers as One Coolify App (V2.4)
+
+- Use `docker-compose.all.coolify.yml` to deploy all **9 server variants (10 containers)** inside one Coolify Docker Compose resource (`~1.22 GiB` RAM / `4.75` vCPU total ceiling).
+- Configure **separate** `ADMIN_TOKEN` and `MCP_TOKEN` secrets plus optional `MCP_ALLOWED_ORIGINS` (leaving `MCP_TOKEN` blank fails closed on `POST /mcp` with HTTP `503 MCP_TOKEN_UNCONFIGURED`).
+- Run `MODE=remote` against wildcard subdomains (`<variant>.<base>`) or use the optional `profiles: ["test"]` service (`servant-smoke-runner`) over internal Docker DNS. See [`docs/COOLIFY_ALL_SERVERS_TESTING.md`](./COOLIFY_ALL_SERVERS_TESTING.md) for the full runbook and proxy checklist.

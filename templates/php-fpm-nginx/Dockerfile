@@ -6,7 +6,7 @@ RUN apk add --no-cache libzip \
   && docker-php-ext-install opcache zip \
   && apk del .build-deps \
   && printf "upload_max_filesize=8M\npost_max_size=10M\n" > /usr/local/etc/php/conf.d/servant.ini
-COPY index.php plugin_manager.php /app/
+COPY index.php plugin_manager.php mcp_server.php /app/
 RUN mkdir -p /app/data/plugins && chown -R www-data:www-data /app/data
 
 EXPOSE 9000

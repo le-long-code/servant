@@ -1,7 +1,7 @@
 FROM golang:1.27-alpine AS builder
 WORKDIR /src
 COPY go.mod ./
-COPY main.go plugin_manager.go ./
+COPY main.go plugin_manager.go mcp_server.go ./
 RUN go mod tidy && CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /servant-go-fiber .
 
 FROM alpine:3.25

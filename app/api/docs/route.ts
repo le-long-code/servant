@@ -6,6 +6,7 @@ const DOC_FILES = [
   { id: 'readme', title: 'README.md', path: 'README.md' },
   { id: 'vps-cloud-init', title: 'IONOS VPS & Cloud-Init Guide', path: 'docs/VPS_CLOUD_INIT.md' },
   { id: 'coolify', title: 'Coolify Deploy Guide', path: 'docs/COOLIFY_DEPLOY.md' },
+  { id: 'coolify-all-servers-testing', title: 'Coolify All-Servers Testing Guide', path: 'docs/COOLIFY_ALL_SERVERS_TESTING.md' },
   { id: 'benchmark', title: 'Benchmarking Methodology', path: 'docs/BENCHMARKING.md' },
   { id: 'plugin-ecosystem', title: 'Dynamic Plugin Ecosystem', path: 'docs/PLUGIN_ECOSYSTEM.md' },
   { id: 'decisions', title: 'Architecture & Pros/Cons', path: 'docs/ARCHITECTURE_DECISIONS.md' },

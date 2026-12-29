@@ -166,3 +166,11 @@ Add a **stateless Streamable HTTP MCP server (`POST /mcp`)** inside every one of
    - **Recommended Model** (`Gemini 4 Carbon`, `Gemini 4 Neon`, or `Gemini 4 Hydrogen`)
    - **Exact Scope & Acceptance Target** referencing existing repo docs (`docs/PLUGIN_ECOSYSTEM.md`, `docs/AGILE_PLAN.md`)
 
+---
+
+## 6. Coolify All-Servers Verification Harness (V2.4)
+
+- **Combined Compose Stack**: `docker-compose.all.coolify.yml` runs all 9 variants (10 containers, isolated `/app/data` volumes, `php-fpm` health-gated dependency) plus an optional `profiles: ["test"]` runner (`servant-smoke-runner`, `scripts/Dockerfile.smoke-runner`).
+- **Dual-Mode Smoke Suites**: `scripts/test-plugins.sh` and `scripts/test-mcp.sh` support `MODE=remote` with wildcard `REMOTE_BASE_DOMAIN`, `REMOTE_URLS`, `REMOTE_URL_*`, `ONLY_UNCONFIGURED=1`, `SKIP_UNCONFIGURED=1`, and `413 PAYLOAD_TOO_LARGE` proxy fidelity checks.
+- **Full Runbook**: See `docs/COOLIFY_ALL_SERVERS_TESTING.md`.
+

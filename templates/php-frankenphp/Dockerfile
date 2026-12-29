@@ -4,7 +4,7 @@ WORKDIR /app
 RUN install-php-extensions opcache zip \
   && printf "upload_max_filesize=8M\npost_max_size=10M\n" > /usr/local/etc/php/conf.d/servant.ini
 COPY Caddyfile /etc/caddy/Caddyfile
-COPY index.php plugin_manager.php /app/
+COPY index.php plugin_manager.php mcp_server.php /app/
 
 ENV PORT=3000
 ENV FRANKENPHP_CONFIG="worker /app/index.php"

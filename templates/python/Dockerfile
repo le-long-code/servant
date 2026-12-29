@@ -1,7 +1,7 @@
 FROM python:3.15-slim
 
 WORKDIR /app
-COPY server.py plugin_manager.py ./
+COPY server.py plugin_manager.py mcp_server.py ./
 
 ENV PYTHONUNBUFFERED=1
 ENV PYTHONDONTWRITEBYTECODE=1
