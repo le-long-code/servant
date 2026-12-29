@@ -66,6 +66,23 @@
             "type": "string",
             "description": "Normalized route path starting with / relative to /p/:pluginId.",
             "pattern": "^/(?!.*\\.\\.)[a-zA-Z0-9/_.:*-]*$"
+          },
+          "description": {
+            "type": "string",
+            "description": "Optional human/agent description surfaced on the auto-exposed MCP tool.",
+            "maxLength": 280
+          },
+          "readOnly": {
+            "type": "boolean",
+            "description": "Optional explicit MCP readOnlyHint override for this route."
+          },
+          "inputSchema": {
+            "type": "object",
+            "description": "Optional JSON Schema describing expected request body/parameters."
+          },
+          "outputSchema": {
+            "type": "object",
+            "description": "Optional JSON Schema describing the response payload."
           }
         }
       }

@@ -279,7 +279,7 @@ final class PluginManager
                     continue;
                 }
                 foreach (array_keys($route) as $rk) {
-                    if ($rk !== 'method' && $rk !== 'path') {
+                    if (!in_array($rk, ['method', 'path', 'description', 'readOnly', 'inputSchema', 'outputSchema'], true)) {
                         $errors[] = "routes[{$idx}] has unexpected property";
                     }
                 }
@@ -290,6 +290,20 @@ final class PluginManager
                 $rPath = $route['path'] ?? null;
                 if (!is_string($rPath) || preg_match(self::ROUTE_PATH_RE, $rPath) !== 1) {
                     $errors[] = "routes[{$idx}].path must start with / without ..";
+                }
+                if (array_key_exists('description', $route) && $route['description'] !== null) {
+                    if (!is_string($route['description']) || strlen($route['description']) > 240) {
+                        $errors[] = "routes[{$idx}].description must be a string <= 240 chars";
+                    }
+                }
+                if (array_key_exists('readOnly', $route) && $route['readOnly'] !== null && !is_bool($route['readOnly'])) {
+                    $errors[] = "routes[{$idx}].readOnly must be a boolean";
+                }
+                if (array_key_exists('inputSchema', $route) && $route['inputSchema'] !== null && (!is_array($route['inputSchema']) || array_is_list($route['inputSchema']))) {
+                    $errors[] = "routes[{$idx}].inputSchema must be an object";
+                }
+                if (array_key_exists('outputSchema', $route) && $route['outputSchema'] !== null && (!is_array($route['outputSchema']) || array_is_list($route['outputSchema']))) {
+                    $errors[] = "routes[{$idx}].outputSchema must be an object";
                 }
             }
         }

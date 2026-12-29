@@ -8,6 +8,8 @@ services:
       - NODE_ENV=production
       - ADMIN_TOKEN=${ADMIN_TOKEN:-}
       - MCP_TOKEN=${MCP_TOKEN:-}
+      - MCP_TOKEN_PREVIOUS=${MCP_TOKEN_PREVIOUS:-}
+      - MCP_READONLY_TOKEN=${MCP_READONLY_TOKEN:-}
       - MCP_ALLOWED_ORIGINS=${MCP_ALLOWED_ORIGINS:-}
     volumes:
       - servant_node_data:/app/data
@@ -35,6 +37,8 @@ services:
       - NODE_ENV=production
       - ADMIN_TOKEN=${ADMIN_TOKEN:-}
       - MCP_TOKEN=${MCP_TOKEN:-}
+      - MCP_TOKEN_PREVIOUS=${MCP_TOKEN_PREVIOUS:-}
+      - MCP_READONLY_TOKEN=${MCP_READONLY_TOKEN:-}
       - MCP_ALLOWED_ORIGINS=${MCP_ALLOWED_ORIGINS:-}
     volumes:
       - servant_node_fastify_data:/app/data
@@ -62,6 +66,8 @@ services:
       - PYTHONUNBUFFERED=1
       - ADMIN_TOKEN=${ADMIN_TOKEN:-}
       - MCP_TOKEN=${MCP_TOKEN:-}
+      - MCP_TOKEN_PREVIOUS=${MCP_TOKEN_PREVIOUS:-}
+      - MCP_READONLY_TOKEN=${MCP_READONLY_TOKEN:-}
       - MCP_ALLOWED_ORIGINS=${MCP_ALLOWED_ORIGINS:-}
     volumes:
       - servant_python_data:/app/data
@@ -89,6 +95,8 @@ services:
       - PYTHONUNBUFFERED=1
       - ADMIN_TOKEN=${ADMIN_TOKEN:-}
       - MCP_TOKEN=${MCP_TOKEN:-}
+      - MCP_TOKEN_PREVIOUS=${MCP_TOKEN_PREVIOUS:-}
+      - MCP_READONLY_TOKEN=${MCP_READONLY_TOKEN:-}
       - MCP_ALLOWED_ORIGINS=${MCP_ALLOWED_ORIGINS:-}
     volumes:
       - servant_python_fastapi_data:/app/data
@@ -115,6 +123,8 @@ services:
       - PORT=3000
       - ADMIN_TOKEN=${ADMIN_TOKEN:-}
       - MCP_TOKEN=${MCP_TOKEN:-}
+      - MCP_TOKEN_PREVIOUS=${MCP_TOKEN_PREVIOUS:-}
+      - MCP_READONLY_TOKEN=${MCP_READONLY_TOKEN:-}
       - MCP_ALLOWED_ORIGINS=${MCP_ALLOWED_ORIGINS:-}
     volumes:
       - servant_go_data:/app/data
@@ -141,6 +151,8 @@ services:
       - PORT=3000
       - ADMIN_TOKEN=${ADMIN_TOKEN:-}
       - MCP_TOKEN=${MCP_TOKEN:-}
+      - MCP_TOKEN_PREVIOUS=${MCP_TOKEN_PREVIOUS:-}
+      - MCP_READONLY_TOKEN=${MCP_READONLY_TOKEN:-}
       - MCP_ALLOWED_ORIGINS=${MCP_ALLOWED_ORIGINS:-}
     volumes:
       - servant_go_fiber_data:/app/data
@@ -167,6 +179,8 @@ services:
       - PORT=3000
       - ADMIN_TOKEN=${ADMIN_TOKEN:-}
       - MCP_TOKEN=${MCP_TOKEN:-}
+      - MCP_TOKEN_PREVIOUS=${MCP_TOKEN_PREVIOUS:-}
+      - MCP_READONLY_TOKEN=${MCP_READONLY_TOKEN:-}
       - MCP_ALLOWED_ORIGINS=${MCP_ALLOWED_ORIGINS:-}
     volumes:
       - servant_php_data:/app/data
@@ -193,6 +207,8 @@ services:
       - PORT=3000
       - ADMIN_TOKEN=${ADMIN_TOKEN:-}
       - MCP_TOKEN=${MCP_TOKEN:-}
+      - MCP_TOKEN_PREVIOUS=${MCP_TOKEN_PREVIOUS:-}
+      - MCP_READONLY_TOKEN=${MCP_READONLY_TOKEN:-}
       - MCP_ALLOWED_ORIGINS=${MCP_ALLOWED_ORIGINS:-}
     volumes:
       - servant_php_frankenphp_data:/app/data
@@ -218,6 +234,8 @@ services:
     environment:
       - ADMIN_TOKEN=${ADMIN_TOKEN:-}
       - MCP_TOKEN=${MCP_TOKEN:-}
+      - MCP_TOKEN_PREVIOUS=${MCP_TOKEN_PREVIOUS:-}
+      - MCP_READONLY_TOKEN=${MCP_READONLY_TOKEN:-}
       - MCP_ALLOWED_ORIGINS=${MCP_ALLOWED_ORIGINS:-}
     volumes:
       - servant_php_fpm_data:/app/data

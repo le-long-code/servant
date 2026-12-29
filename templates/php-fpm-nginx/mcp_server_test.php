@@ -113,8 +113,19 @@ try {
     assertSameValue(200, $res['status'], 'tools/list returns 200');
     $body = json_decode($res['body'], true);
     $names = array_column($body['result']['tools'] ?? [], 'name');
-    foreach (['servant_server_info', 'servant_health_check', 'servant_list_plugins', 'servant_invoke_plugin'] as $expectedTool) {
+    foreach ([
+        'servant_whoami',
+        'servant_server_info',
+        'servant_health_check',
+        'servant_list_plugins',
+        'servant_invoke_plugin',
+        'servant_plugin_validate',
+        'servant_tail_logs',
+    ] as $expectedTool) {
         assertSameValue(true, in_array($expectedTool, $names, true), 'contains tool ' . $expectedTool);
+    }
+    foreach ($body['result']['tools'] ?? [] as $tool) {
+        assertSameValue(true, isset($tool['annotations']['readOnlyHint']), 'tool has annotations');
     }
 
     $res = $server->handle([

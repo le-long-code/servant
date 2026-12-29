@@ -114,6 +114,124 @@ test('node-fastify mcp handler enforces auth, origin, size caps, and plugin tool
       path: '/items/42',
       hasAdmin: false,
     });
+
+    // V2.5: dry_run preview does not invoke plugin
+    const dryRun = await mcp.handleRequest({
+      method: 'POST',
+      headers: { authorization: `Bearer ${mcpToken}` },
+      rawBody: Buffer.from(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'dr1',
+          method: 'tools/call',
+          params: {
+            name: 'plugin_calc_svc_items_id',
+            arguments: { pathParams: { id: '99' }, dry_run: true },
+          },
+        })
+      ),
+    });
+    assert.equal(dryRun.status, 200);
+    assert.equal(dryRun.body.result.structuredContent.dryRun, true);
+    assert.equal(dryRun.body.result.structuredContent.wouldInvoke.path, '/items/99');
+
+    // V2.5: plugin_validate checks manifest without disk writes
+    const valResp = await mcp.handleRequest({
+      method: 'POST',
+      headers: { authorization: `Bearer ${mcpToken}` },
+      rawBody: Buffer.from(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'pv1',
+          method: 'tools/call',
+          params: {
+            name: 'servant_plugin_validate',
+            arguments: {
+              manifest: {
+                id: 'demo-check',
+                name: 'Demo Check',
+                version: '1.0.0',
+                runtime: 'node-26',
+                entry: 'index.mjs',
+                routes: [{ method: 'GET', path: '/status', readOnly: true }],
+                checksumSha256: 'a'.repeat(64),
+              },
+            },
+          },
+        })
+      ),
+    });
+    assert.equal(valResp.body.result.structuredContent.valid, true);
+    assert.equal(valResp.body.result.structuredContent.matchesHostRuntime, true);
+    assert.equal(valResp.body.result.structuredContent.derivedTools[0].name, 'plugin_demo_check_status');
+
+    // V2.5: tail_logs returns sanitized ring buffer without tokens
+    const logsResp = await mcp.handleRequest({
+      method: 'POST',
+      headers: { authorization: `Bearer ${mcpToken}` },
+      rawBody: Buffer.from(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'tl1',
+          method: 'tools/call',
+          params: { name: 'servant_tail_logs', arguments: { limit: 10 } },
+        })
+      ),
+    });
+    const logsText = JSON.stringify(logsResp.body.result.structuredContent);
+    assert.ok(logsResp.body.result.structuredContent.entries.length > 0);
+    assert.ok(!logsText.includes(mcpToken));
+    assert.ok(!logsText.includes('leak-check'));
+  } finally {
+    await pluginManager.shutdown();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('node-fastify mcp handler supports MCP_TOKEN_PREVIOUS rotation and MCP_READONLY_TOKEN scoping', async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'servant-fastify-mcp-rot-'));
+  const pluginManager = createPluginManager({ dataDir, getAdminToken: () => 'admin-secret' });
+  await pluginManager.init();
+  const mcp = createMcpHandler({
+    pluginManager,
+    runtime: 'node-26-fastify',
+    tier: 'production',
+    getMcpToken: () => 'current-token',
+    getMcpTokenPrevious: () => 'prev-token',
+    getMcpReadonlyToken: () => 'ro-token',
+    getAllowedOrigins: () => '',
+  });
+  try {
+    const prevWho = await mcp.handleRequest({
+      method: 'POST',
+      headers: { authorization: 'Bearer prev-token' },
+      rawBody: Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'servant_whoami', arguments: {} } })),
+    });
+    assert.equal(prevWho.body.result.structuredContent.rotationSlot, 'previous');
+    assert.equal(prevWho.body.result.structuredContent.readOnly, false);
+
+    const roWho = await mcp.handleRequest({
+      method: 'POST',
+      headers: { authorization: 'Bearer ro-token' },
+      rawBody: Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'servant_whoami', arguments: {} } })),
+    });
+    assert.equal(roWho.body.result.structuredContent.role, 'readonly');
+    assert.equal(roWho.body.result.structuredContent.readOnly, true);
+
+    const roDenied = await mcp.handleRequest({
+      method: 'POST',
+      headers: { authorization: 'Bearer ro-token' },
+      rawBody: Buffer.from(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: { name: 'servant_invoke_plugin', arguments: { pluginId: 'x', method: 'POST', path: '/write' } },
+        })
+      ),
+    });
+    assert.equal(roDenied.body.error.code, -32004);
+    assert.equal(roDenied.body.error.data.code, 'READ_ONLY_TOKEN');
   } finally {
     await pluginManager.shutdown();
     await rm(dataDir, { recursive: true, force: true });

@@ -11,14 +11,18 @@
     "x-forwarded-authorization"
   ],
   "coreTools": [
+    "servant_whoami",
     "servant_server_info",
     "servant_health_check",
     "servant_list_plugins",
-    "servant_invoke_plugin"
+    "servant_invoke_plugin",
+    "servant_plugin_validate",
+    "servant_tail_logs"
   ],
   "resources": [
     "servant://server/info",
-    "servant://plugins/registry"
+    "servant://plugins/registry",
+    "servant://server/metrics"
   ],
   "cases": [
     {

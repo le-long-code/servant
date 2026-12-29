@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+from collections import deque
 from datetime import datetime, timezone
 import hmac
 import json
+import math
 import os
 import re
+import threading
 import time
 from typing import Any, Callable
 from urllib.parse import quote
@@ -13,8 +16,10 @@ from plugin_manager import PluginHttpError, PluginManager
 
 
 MCP_PROTOCOL_REVISION = "2026-07-28"
-MCP_SERVER_VERSION = "2.4.0"
+MCP_SERVER_VERSION = "2.5.0"
 MAX_MCP_BODY_BYTES = 1024 * 1024  # 1 MiB
+MAX_LOG_ENTRIES = 50
+MAX_LATENCY_SAMPLES = 200
 
 STRIPPED_HEADERS = frozenset(
     {
@@ -27,13 +32,54 @@ STRIPPED_HEADERS = frozenset(
 )
 ALLOWED_INVOKE_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
 ALLOWED_INVOKE_METHOD_SET = frozenset(ALLOWED_INVOKE_METHODS)
+READONLY_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+ALLOWED_RUNTIMES = frozenset({"node-26", "python-3.15", "go-1.27", "php-8.6"})
+ALLOWED_ROUTE_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "ALL"})
+PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,48}$")
+SEMVER_RE = re.compile(
+    r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$"
+)
+ENTRY_RE = re.compile(r"^(?![/\\])(?!.*\.\.)(?![A-Za-z]:)[a-zA-Z0-9._/-]+\.(mjs|py|wasm|php)$")
+SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 ROUTE_PARAM_RE = re.compile(r":([a-zA-Z0-9_]+)")
 NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 STARTED_AT = time.monotonic()
 
+READONLY_ANNOTATIONS = {
+    "readOnlyHint": True,
+    "destructiveHint": False,
+    "idempotentHint": True,
+    "openWorldHint": False,
+}
+MUTATING_ANNOTATIONS = {
+    "readOnlyHint": False,
+    "destructiveHint": False,
+    "idempotentHint": False,
+    "openWorldHint": False,
+}
+
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _get_rss_bytes() -> int:
+    try:
+        with open("/proc/self/status", "r", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("VmRSS:"):
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        return int(parts[1]) * 1024
+    except OSError:
+        pass
+    try:
+        import resource
+
+        usage = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        return int(usage * 1024)
+    except Exception:
+        return 0
 
 
 def _constant_time_equal(expected: str | None, provided: str | None) -> bool:
@@ -137,6 +183,23 @@ def _build_tool_name(plugin_id: str, route_path: str, method: str, used: set[str
     return candidate
 
 
+def _route_annotations(route_method: str, explicit_read_only: Any) -> dict[str, bool]:
+    if isinstance(explicit_read_only, bool):
+        return {
+            "readOnlyHint": explicit_read_only,
+            "destructiveHint": (not explicit_read_only) and route_method == "DELETE",
+            "idempotentHint": explicit_read_only or route_method in ("PUT", "DELETE"),
+            "openWorldHint": False,
+        }
+    if route_method in READONLY_METHODS:
+        return dict(READONLY_ANNOTATIONS)
+    if route_method == "DELETE":
+        return {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False}
+    if route_method == "PUT":
+        return {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
+    return dict(MUTATING_ANNOTATIONS)
+
+
 def _extract_path_params(route_path: str) -> list[str]:
     names: list[str] = []
     for m in ROUTE_PARAM_RE.finditer(route_path or ""):
@@ -169,6 +232,84 @@ def _normalize_query(raw: Any) -> dict[str, str]:
     return out
 
 
+def _normalize_host_runtime(raw: str) -> str:
+    if raw.startswith("node-"):
+        return "node-26"
+    if raw.startswith("python-"):
+        return "python-3.15"
+    if raw.startswith("go-"):
+        return "go-1.27"
+    if raw.startswith("php-"):
+        return "php-8.6"
+    return raw
+
+
+def _validate_candidate_manifest(manifest: Any, host_runtime: str) -> dict[str, Any]:
+    norm_host = _normalize_host_runtime(host_runtime)
+    if not isinstance(manifest, dict):
+        return {
+            "valid": False,
+            "errors": ["manifest must be a JSON object"],
+            "derivedTools": [],
+            "hostRuntime": norm_host,
+            "matchesHostRuntime": False,
+        }
+
+    errors: list[str] = []
+    pid = manifest.get("id") if isinstance(manifest.get("id"), str) else ""
+    if not PLUGIN_ID_RE.match(pid):
+        errors.append("id must match ^[a-z0-9][a-z0-9-]{1,48}$")
+    name = manifest.get("name")
+    if not isinstance(name, str) or not name.strip() or len(name) > 80:
+        errors.append("name must be a non-empty string (max 80 chars)")
+    ver = manifest.get("version")
+    if not isinstance(ver, str) or not SEMVER_RE.match(ver):
+        errors.append("version must be a valid SemVer 2.0.0 string")
+    rt = manifest.get("runtime") if isinstance(manifest.get("runtime"), str) else ""
+    if rt not in ALLOWED_RUNTIMES:
+        errors.append("runtime must be one of: node-26, python-3.15, go-1.27, php-8.6")
+    entry = manifest.get("entry")
+    if not isinstance(entry, str) or not ENTRY_RE.match(entry):
+        errors.append("entry must be a safe relative POSIX path ending in .mjs, .py, .wasm, or .php")
+    checksum = manifest.get("checksumSha256")
+    if not isinstance(checksum, str) or not SHA256_RE.match(checksum):
+        errors.append("checksumSha256 must be a 64-character lowercase hex SHA-256 digest")
+
+    derived_tools: list[dict[str, Any]] = []
+    used: set[str] = set()
+    routes = manifest.get("routes")
+    if not isinstance(routes, list) or len(routes) == 0 or len(routes) > 64:
+        errors.append("routes must be a non-empty array (1-64 items)")
+    else:
+        for idx, route in enumerate(routes):
+            if not isinstance(route, dict):
+                errors.append(f"routes[{idx}] must be an object")
+                continue
+            rm = route.get("method").upper() if isinstance(route.get("method"), str) else ""
+            rp = route.get("path") if isinstance(route.get("path"), str) else ""
+            if rm not in ALLOWED_ROUTE_METHODS:
+                errors.append(f"routes[{idx}].method is invalid")
+            if not rp.startswith("/") or ".." in rp:
+                errors.append(f"routes[{idx}].path must start with / and not contain ..")
+            if pid and rp:
+                derived_tools.append(
+                    {
+                        "name": _build_tool_name(pid, rp, rm or "ALL", used),
+                        "method": rm or "ALL",
+                        "path": rp,
+                        "annotations": _route_annotations(rm or "ALL", route.get("readOnly")),
+                    }
+                )
+
+    return {
+        "valid": len(errors) == 0,
+        "errors": errors,
+        "derivedTools": derived_tools,
+        "hostRuntime": norm_host,
+        "matchesHostRuntime": rt == norm_host,
+    }
+
+
 def _build_dynamic_plugin_tools(plugins: list[dict[str, Any]]) -> list[dict[str, Any]]:
     used: set[str] = set()
     entries: list[dict[str, Any]] = []
@@ -186,14 +327,23 @@ def _build_dynamic_plugin_tools(plugins: list[dict[str, Any]]) -> list[dict[str,
             route_method = str(route.get("method") or "ALL").upper()
             tool_name = _build_tool_name(plugin_id, route_path, route_method, used)
             param_names = _extract_path_params(route_path)
+            annotations = _route_annotations(route_method, route.get("readOnly"))
 
+            input_schema = route.get("inputSchema")
             props: dict[str, Any] = {
                 "query": {
                     "type": "object",
                     "additionalProperties": {"type": "string"},
                     "description": "Optional URL query parameters.",
                 },
-                "body": {"description": "Optional JSON or text request body."},
+                "body": input_schema
+                if isinstance(input_schema, dict)
+                else {"description": "Optional JSON or text request body."},
+                "dry_run": {
+                    "type": "boolean",
+                    "description": "Validate request and preview dispatch without executing plugin code.",
+                    "default": False,
+                },
             }
             if route_method == "ALL":
                 props["method"] = {
@@ -209,21 +359,33 @@ def _build_dynamic_plugin_tools(plugins: list[dict[str, Any]]) -> list[dict[str,
                     "additionalProperties": False,
                 }
 
+            raw_desc = route.get("description")
+            desc = (
+                f'{raw_desc.strip()} ({route_method} {route_path} on plugin "{plugin_id}")'
+                if isinstance(raw_desc, str) and raw_desc.strip()
+                else f'Invoke active plugin "{plugin_id}" route {route_method} {route_path}.'
+            )
+            tool_def: dict[str, Any] = {
+                "name": tool_name,
+                "description": desc,
+                "annotations": annotations,
+                "inputSchema": {
+                    "type": "object",
+                    "properties": props,
+                    "additionalProperties": False,
+                },
+            }
+            if isinstance(route.get("outputSchema"), dict):
+                tool_def["outputSchema"] = route["outputSchema"]
+
             entries.append(
                 {
                     "pluginId": plugin_id,
                     "pluginVersion": plugin.get("version"),
                     "routeMethod": route_method,
                     "routePath": route_path,
-                    "tool": {
-                        "name": tool_name,
-                        "description": f'Invoke active plugin "{plugin_id}" route {route_method} {route_path}.',
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": props,
-                            "additionalProperties": False,
-                        },
-                    },
+                    "readOnly": annotations["readOnlyHint"],
+                    "tool": tool_def,
                 }
             )
     return entries
@@ -260,23 +422,33 @@ def _sanitize_plugin_list(snapshot: dict[str, Any]) -> dict[str, Any]:
 def _core_tool_specs() -> list[dict[str, Any]]:
     return [
         {
+            "name": "servant_whoami",
+            "description": "Return active MCP token role, read-only state, rotation slot, and server scope.",
+            "annotations": dict(READONLY_ANNOTATIONS),
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        },
+        {
             "name": "servant_server_info",
             "description": "Return SERVANT variant metadata, runtime identifier, tier, MCP protocol revision, and capabilities.",
+            "annotations": dict(READONLY_ANNOTATIONS),
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         },
         {
             "name": "servant_health_check",
             "description": "Return live server health status, uptime seconds, active plugin count, and registry revision.",
+            "annotations": dict(READONLY_ANNOTATIONS),
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         },
         {
             "name": "servant_list_plugins",
             "description": "List installed V2.2 plugins with status, version, routes, and auto-exposed MCP tool names.",
+            "annotations": dict(READONLY_ANNOTATIONS),
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         },
         {
             "name": "servant_invoke_plugin",
-            "description": "Invoke any active V2.2 plugin route through the credential-stripped dispatcher.",
+            "description": "Invoke any active V2.2 plugin route through the credential-stripped dispatcher (supports dry_run).",
+            "annotations": dict(MUTATING_ANNOTATIONS),
             "inputSchema": {
                 "type": "object",
                 "required": ["pluginId", "path"],
@@ -290,6 +462,32 @@ def _core_tool_specs() -> list[dict[str, Any]]:
                     "path": {"type": "string", "description": "Route subpath starting with /."},
                     "query": {"type": "object", "additionalProperties": {"type": "string"}},
                     "body": {"description": "Optional JSON or text body."},
+                    "dry_run": {"type": "boolean", "description": "Validate and preview invocation without executing.", "default": False},
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "servant_plugin_validate",
+            "description": "Validate a candidate plugin manifest.json and preview derived 64-char MCP tool names without writing to disk.",
+            "annotations": dict(READONLY_ANNOTATIONS),
+            "inputSchema": {
+                "type": "object",
+                "required": ["manifest"],
+                "properties": {
+                    "manifest": {"type": "object", "description": "Candidate manifest.json object."},
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "servant_tail_logs",
+            "description": "Return recent sanitized MCP invocation and error log entries from the in-memory ring buffer.",
+            "annotations": dict(READONLY_ANNOTATIONS),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LOG_ENTRIES, "default": 20},
                 },
                 "additionalProperties": False,
             },
@@ -311,6 +509,12 @@ def _resource_specs() -> list[dict[str, Any]]:
             "description": "Read-only sanitized projection of /app/data/registry.json.",
             "mimeType": "application/json",
         },
+        {
+            "uri": "servant://server/metrics",
+            "name": "SERVANT Server Metrics",
+            "description": "Live runtime RSS, MCP request/tool/error counters, and avg/p95 latency.",
+            "mimeType": "application/json",
+        },
     ]
 
 
@@ -322,6 +526,15 @@ def _tool_result_payload(data: Any, is_error: bool = False) -> dict[str, Any]:
     }
 
 
+def _compute_latency_stats(samples: list[float]) -> tuple[float, float]:
+    if not samples:
+        return 0.0, 0.0
+    avg = round(sum(samples) / len(samples), 2)
+    ordered = sorted(samples)
+    idx = min(len(ordered) - 1, max(0, math.ceil(len(ordered) * 0.95) - 1))
+    return avg, round(ordered[idx], 2)
+
+
 class McpServer:
     def __init__(
         self,
@@ -330,13 +543,103 @@ class McpServer:
         runtime: str = "python-3.15-fastapi",
         tier: str = "production",
         get_mcp_token: Callable[[], str | None] | None = None,
+        get_mcp_token_previous: Callable[[], str | None] | None = None,
+        get_mcp_readonly_token: Callable[[], str | None] | None = None,
         get_allowed_origins: Callable[[], str | None] | None = None,
     ) -> None:
         self.plugin_manager = plugin_manager
         self.runtime = runtime
         self.tier = tier
         self._get_mcp_token = get_mcp_token or (lambda: os.environ.get("MCP_TOKEN"))
+        self._get_mcp_token_previous = get_mcp_token_previous or (lambda: os.environ.get("MCP_TOKEN_PREVIOUS"))
+        self._get_mcp_readonly_token = get_mcp_readonly_token or (lambda: os.environ.get("MCP_READONLY_TOKEN"))
         self._get_allowed_origins = get_allowed_origins or (lambda: os.environ.get("MCP_ALLOWED_ORIGINS"))
+        self._lock = threading.Lock()
+        self._total_requests = 0
+        self._total_tool_calls = 0
+        self._total_errors = 0
+        self._latency_samples: deque[float] = deque(maxlen=MAX_LATENCY_SAMPLES)
+        self._log_buffer: deque[dict[str, Any]] = deque(maxlen=MAX_LOG_ENTRIES)
+
+    def _record(
+        self,
+        event: str,
+        *,
+        status: int,
+        duration_ms: float,
+        tool: str | None = None,
+        method: str | None = None,
+        role: str | None = None,
+        is_error: bool = False,
+        inc_tool: bool = False,
+    ) -> None:
+        rounded = round(max(0.0, duration_ms), 2)
+        with self._lock:
+            if inc_tool:
+                self._total_tool_calls += 1
+            if is_error:
+                self._total_errors += 1
+            self._latency_samples.append(rounded)
+            self._log_buffer.append(
+                {
+                    "timestamp": _utc_now_iso(),
+                    "event": event,
+                    "tool": tool,
+                    "method": method,
+                    "status": status,
+                    "durationMs": rounded,
+                    "role": role,
+                }
+            )
+
+    def _authenticate(
+        self,
+        headers: dict[str, Any] | None,
+    ) -> tuple[dict[str, Any] | None, tuple[int, dict[str, str], dict[str, Any]] | None]:
+        primary = (self._get_mcp_token() or "").strip()
+        previous = (self._get_mcp_token_previous() or "").strip()
+        readonly = (self._get_mcp_readonly_token() or "").strip()
+        if not primary and not readonly:
+            return None, (
+                503,
+                _base_headers(),
+                _jsonrpc_error(None, -32003, "MCP_TOKEN is not configured", "MCP_TOKEN_UNCONFIGURED"),
+            )
+
+        auth_header = _get_header(headers, "authorization")
+        if not auth_header.startswith("Bearer "):
+            return None, (
+                401,
+                _base_headers(),
+                _jsonrpc_error(None, -32001, "Missing or invalid Bearer token", "UNAUTHORIZED"),
+            )
+        provided = auth_header[len("Bearer ") :].strip()
+        if primary and _constant_time_equal(primary, provided):
+            return {"role": "operator", "readOnly": False, "rotationSlot": "current"}, None
+        if previous and _constant_time_equal(previous, provided):
+            return {"role": "operator", "readOnly": False, "rotationSlot": "previous"}, None
+        if readonly and _constant_time_equal(readonly, provided):
+            return {"role": "readonly", "readOnly": True, "rotationSlot": "readonly"}, None
+        return None, (
+            401,
+            _base_headers(),
+            _jsonrpc_error(None, -32001, "Invalid Bearer token", "UNAUTHORIZED"),
+        )
+
+    def _build_whoami(self, auth: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "service": "servant",
+            "runtime": self.runtime,
+            "tier": self.tier,
+            "role": auth["role"],
+            "readOnly": auth["readOnly"],
+            "rotationSlot": auth["rotationSlot"],
+            "mcpVersion": MCP_SERVER_VERSION,
+            "protocolVersion": MCP_PROTOCOL_REVISION,
+            "allowedToolsScope": "read-only core and plugin tools"
+            if auth["readOnly"]
+            else "all core and active plugin tools",
+        }
 
     def _build_server_info(self) -> dict[str, Any]:
         snapshot = self.plugin_manager.list_plugins()
@@ -370,52 +673,64 @@ class McpServer:
             "registryRevision": int(snapshot.get("revision", 0)),
         }
 
+    def _build_metrics_info(self) -> dict[str, Any]:
+        snapshot = self.plugin_manager.list_plugins()
+        plugins = snapshot.get("plugins") or []
+        active_count = sum(1 for p in plugins if isinstance(p, dict) and p.get("status") == "active")
+        with self._lock:
+            total_req = self._total_requests
+            total_tools = self._total_tool_calls
+            total_err = self._total_errors
+            samples = list(self._latency_samples)
+            recent_err = sum(1 for e in self._log_buffer if e["status"] >= 400 or e["event"] == "tool_error")
+        avg_ms, p95_ms = _compute_latency_stats(samples)
+        return {
+            "runtime": self.runtime,
+            "tier": self.tier,
+            "mcpVersion": MCP_SERVER_VERSION,
+            "protocolVersion": MCP_PROTOCOL_REVISION,
+            "uptimeSeconds": int(time.monotonic() - STARTED_AT),
+            "rssBytes": _get_rss_bytes(),
+            "activePluginCount": active_count,
+            "registryRevision": int(snapshot.get("revision", 0)),
+            "totalMcpRequests": total_req,
+            "totalToolCalls": total_tools,
+            "totalErrors": total_err,
+            "recentErrorCount": recent_err,
+            "avgLatencyMs": avg_ms,
+            "p95LatencyMs": p95_ms,
+        }
+
     def _precheck(
         self,
         method: str,
         headers: dict[str, Any] | None,
         raw_body: bytes,
+        start_t: float,
     ) -> tuple[dict[str, Any] | None, tuple[int, dict[str, str], dict[str, Any] | None] | None]:
+        with self._lock:
+            self._total_requests += 1
+
         http_method = (method or "GET").upper()
         if http_method != "POST":
+            self._record("http_error", status=405, duration_ms=(time.monotonic() - start_t) * 1000, method=http_method, is_error=True)
             return None, (
                 405,
                 _base_headers({"Allow": "POST"}),
-                _jsonrpc_error(
-                    None,
-                    -32600,
-                    "Only POST is supported on /mcp (stateless Streamable HTTP)",
-                    "METHOD_NOT_ALLOWED",
-                ),
+                _jsonrpc_error(None, -32600, "Only POST is supported on /mcp (stateless Streamable HTTP)", "METHOD_NOT_ALLOWED"),
             )
 
-        configured_token = (self._get_mcp_token() or "").strip()
-        if not configured_token:
-            return None, (
-                503,
-                _base_headers(),
-                _jsonrpc_error(None, -32003, "MCP_TOKEN is not configured", "MCP_TOKEN_UNCONFIGURED"),
-            )
-
-        auth_header = _get_header(headers, "authorization")
-        if not auth_header.startswith("Bearer "):
-            return None, (
-                401,
-                _base_headers(),
-                _jsonrpc_error(None, -32001, "Missing or invalid Bearer token", "UNAUTHORIZED"),
-            )
-        provided_token = auth_header[len("Bearer ") :].strip()
-        if not _constant_time_equal(configured_token, provided_token):
-            return None, (
-                401,
-                _base_headers(),
-                _jsonrpc_error(None, -32001, "Invalid Bearer token", "UNAUTHORIZED"),
-            )
+        auth, auth_err = self._authenticate(headers)
+        if auth_err is not None:
+            self._record("auth_error", status=auth_err[0], duration_ms=(time.monotonic() - start_t) * 1000, method=http_method, is_error=True)
+            return None, auth_err
+        assert auth is not None
 
         origin_header = _normalize_origin(_get_header(headers, "origin"))
         if origin_header:
             allowed = _parse_allowed_origins(self._get_allowed_origins())
             if origin_header not in allowed:
+                self._record("origin_denied", status=403, duration_ms=(time.monotonic() - start_t) * 1000, method=http_method, role=auth["role"], is_error=True)
                 return None, (
                     403,
                     _base_headers(),
@@ -423,6 +738,7 @@ class McpServer:
                 )
 
         if len(raw_body) > MAX_MCP_BODY_BYTES:
+            self._record("payload_too_large", status=413, duration_ms=(time.monotonic() - start_t) * 1000, role=auth["role"], is_error=True)
             return None, (
                 413,
                 _base_headers(),
@@ -430,6 +746,7 @@ class McpServer:
             )
 
         if not raw_body:
+            self._record("parse_error", status=400, duration_ms=(time.monotonic() - start_t) * 1000, role=auth["role"], is_error=True)
             return None, (
                 400,
                 _base_headers(),
@@ -439,6 +756,7 @@ class McpServer:
         try:
             message = json.loads(raw_body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
+            self._record("parse_error", status=400, duration_ms=(time.monotonic() - start_t) * 1000, role=auth["role"], is_error=True)
             return None, (
                 400,
                 _base_headers(),
@@ -446,6 +764,7 @@ class McpServer:
             )
 
         if not isinstance(message, dict):
+            self._record("invalid_request", status=400, duration_ms=(time.monotonic() - start_t) * 1000, role=auth["role"], is_error=True)
             return None, (
                 400,
                 _base_headers(),
@@ -456,6 +775,7 @@ class McpServer:
         req_id = message.get("id") if has_id else None
         rpc_method = message.get("method")
         if message.get("jsonrpc") != "2.0" or not isinstance(rpc_method, str) or not rpc_method.strip():
+            self._record("invalid_request", status=400, duration_ms=(time.monotonic() - start_t) * 1000, role=auth["role"], is_error=True)
             return None, (
                 400,
                 _base_headers(),
@@ -465,6 +785,7 @@ class McpServer:
         rpc_method = rpc_method.strip()
         params = message.get("params") if "params" in message and message.get("params") is not None else {}
         if not isinstance(params, dict):
+            self._record("invalid_params", status=200, duration_ms=(time.monotonic() - start_t) * 1000, method=rpc_method, role=auth["role"], is_error=True)
             return None, (
                 200,
                 _base_headers(),
@@ -473,6 +794,7 @@ class McpServer:
 
         mirrored_method = _get_header(headers, "mcp-method").strip()
         if mirrored_method and mirrored_method != rpc_method:
+            self._record("header_mismatch", status=200, duration_ms=(time.monotonic() - start_t) * 1000, method=rpc_method, role=auth["role"], is_error=True)
             return None, (
                 200,
                 _base_headers(),
@@ -482,35 +804,43 @@ class McpServer:
         mirrored_name = _get_header(headers, "mcp-name").strip()
         if mirrored_name:
             if rpc_method == "tools/call" and isinstance(params.get("name"), str) and mirrored_name != params["name"]:
+                self._record("header_mismatch", status=200, duration_ms=(time.monotonic() - start_t) * 1000, tool=params["name"], method=rpc_method, role=auth["role"], is_error=True)
                 return None, (
                     200,
                     _base_headers(),
                     _jsonrpc_error(req_id, -32602, "Mcp-Name header does not match tool name", "INVALID_PARAMS"),
                 )
             if rpc_method == "resources/read" and isinstance(params.get("uri"), str) and mirrored_name != params["uri"]:
+                self._record("header_mismatch", status=200, duration_ms=(time.monotonic() - start_t) * 1000, method=rpc_method, role=auth["role"], is_error=True)
                 return None, (
                     200,
                     _base_headers(),
                     _jsonrpc_error(req_id, -32602, "Mcp-Name header does not match resource URI", "INVALID_PARAMS"),
                 )
 
-        return {"has_id": has_id, "id": req_id, "method": rpc_method, "params": params}, None
+        return {"has_id": has_id, "id": req_id, "method": rpc_method, "params": params, "auth": auth}, None
 
     def _resolve_non_dispatch(
         self,
         parsed: dict[str, Any],
+        start_t: float,
     ) -> tuple[int, dict[str, str], dict[str, Any] | None] | None:
         req_id = parsed["id"]
         has_id = parsed["has_id"]
         rpc_method = parsed["method"]
         params = parsed["params"]
+        auth = parsed["auth"]
+        role = auth["role"]
 
         if rpc_method.startswith("notifications/"):
+            status = 200 if has_id else 202
+            self._record("notification", status=status, duration_ms=(time.monotonic() - start_t) * 1000, method=rpc_method, role=role)
             if not has_id:
                 return 202, _base_headers(), None
             return 200, _base_headers(), _jsonrpc_result(req_id, {})
 
         if rpc_method == "initialize":
+            self._record("initialize", status=200, duration_ms=(time.monotonic() - start_t) * 1000, method=rpc_method, role=role)
             return (
                 200,
                 _base_headers(),
@@ -522,105 +852,92 @@ class McpServer:
                             "tools": {"listChanged": False},
                             "resources": {"subscribe": False, "listChanged": False},
                         },
-                        "serverInfo": {
-                            "name": f"servant-{self.runtime}",
-                            "version": MCP_SERVER_VERSION,
-                        },
+                        "serverInfo": {"name": f"servant-{self.runtime}", "version": MCP_SERVER_VERSION},
                     },
                 ),
             )
 
         if rpc_method == "ping":
+            self._record("ping", status=200, duration_ms=(time.monotonic() - start_t) * 1000, method=rpc_method, role=role)
             return 200, _base_headers(), _jsonrpc_result(req_id, {})
 
         if rpc_method == "tools/list":
             snapshot = self.plugin_manager.list_plugins()
             dynamic_tools = [e["tool"] for e in _build_dynamic_plugin_tools(snapshot.get("plugins") or [])]
+            self._record("tools_list", status=200, duration_ms=(time.monotonic() - start_t) * 1000, method=rpc_method, role=role)
             return 200, _base_headers(), _jsonrpc_result(req_id, {"tools": _core_tool_specs() + dynamic_tools})
 
         if rpc_method == "resources/list":
+            self._record("resources_list", status=200, duration_ms=(time.monotonic() - start_t) * 1000, method=rpc_method, role=role)
             return 200, _base_headers(), _jsonrpc_result(req_id, {"resources": _resource_specs()})
 
         if rpc_method == "resources/read":
             uri = params.get("uri") if isinstance(params.get("uri"), str) else ""
             if uri == "servant://server/info":
-                return (
-                    200,
-                    _base_headers(),
-                    _jsonrpc_result(
-                        req_id,
-                        {
-                            "contents": [
-                                {
-                                    "uri": uri,
-                                    "mimeType": "application/json",
-                                    "text": json.dumps(self._build_server_info()),
-                                }
-                            ]
-                        },
-                    ),
-                )
+                self._record("resource_read", status=200, duration_ms=(time.monotonic() - start_t) * 1000, method=uri, role=role)
+                return 200, _base_headers(), _jsonrpc_result(req_id, {"contents": [{"uri": uri, "mimeType": "application/json", "text": json.dumps(self._build_server_info())}]})
             if uri == "servant://plugins/registry":
-                return (
-                    200,
-                    _base_headers(),
-                    _jsonrpc_result(
-                        req_id,
-                        {
-                            "contents": [
-                                {
-                                    "uri": uri,
-                                    "mimeType": "application/json",
-                                    "text": json.dumps(_sanitize_plugin_list(self.plugin_manager.list_plugins())),
-                                }
-                            ]
-                        },
-                    ),
-                )
-            return (
-                200,
-                _base_headers(),
-                _jsonrpc_error(req_id, -32602, f"Unknown resource URI: {uri}", "RESOURCE_NOT_FOUND"),
-            )
+                self._record("resource_read", status=200, duration_ms=(time.monotonic() - start_t) * 1000, method=uri, role=role)
+                return 200, _base_headers(), _jsonrpc_result(req_id, {"contents": [{"uri": uri, "mimeType": "application/json", "text": json.dumps(_sanitize_plugin_list(self.plugin_manager.list_plugins()))}]})
+            if uri == "servant://server/metrics":
+                self._record("resource_read", status=200, duration_ms=(time.monotonic() - start_t) * 1000, method=uri, role=role)
+                return 200, _base_headers(), _jsonrpc_result(req_id, {"contents": [{"uri": uri, "mimeType": "application/json", "text": json.dumps(self._build_metrics_info())}]})
+            self._record("resource_not_found", status=200, duration_ms=(time.monotonic() - start_t) * 1000, method=uri, role=role, is_error=True)
+            return 200, _base_headers(), _jsonrpc_error(req_id, -32602, f"Unknown resource URI: {uri}", "RESOURCE_NOT_FOUND")
 
         if rpc_method != "tools/call":
-            return (
-                200,
-                _base_headers(),
-                _jsonrpc_error(req_id, -32601, f"Method not found: {rpc_method}", "METHOD_NOT_FOUND"),
-            )
+            self._record("method_not_found", status=200, duration_ms=(time.monotonic() - start_t) * 1000, method=rpc_method, role=role, is_error=True)
+            return 200, _base_headers(), _jsonrpc_error(req_id, -32601, f"Method not found: {rpc_method}", "METHOD_NOT_FOUND")
 
         tool_name = params.get("name") if isinstance(params.get("name"), str) else ""
         args = params.get("arguments") if "arguments" in params and params.get("arguments") is not None else {}
         if not tool_name or not isinstance(args, dict):
-            return (
-                200,
-                _base_headers(),
-                _jsonrpc_error(req_id, -32602, "tools/call requires string name and object arguments", "INVALID_PARAMS"),
-            )
+            self._record("invalid_params", status=200, duration_ms=(time.monotonic() - start_t) * 1000, tool=tool_name or None, role=role, is_error=True, inc_tool=True)
+            return 200, _base_headers(), _jsonrpc_error(req_id, -32602, "tools/call requires string name and object arguments", "INVALID_PARAMS")
 
+        if tool_name == "servant_whoami":
+            self._record("tool_call", status=200, duration_ms=(time.monotonic() - start_t) * 1000, tool=tool_name, role=role, inc_tool=True)
+            return 200, _base_headers(), _jsonrpc_result(req_id, _tool_result_payload(self._build_whoami(auth)))
         if tool_name == "servant_server_info":
+            self._record("tool_call", status=200, duration_ms=(time.monotonic() - start_t) * 1000, tool=tool_name, role=role, inc_tool=True)
             return 200, _base_headers(), _jsonrpc_result(req_id, _tool_result_payload(self._build_server_info()))
         if tool_name == "servant_health_check":
+            self._record("tool_call", status=200, duration_ms=(time.monotonic() - start_t) * 1000, tool=tool_name, role=role, inc_tool=True)
             return 200, _base_headers(), _jsonrpc_result(req_id, _tool_result_payload(self._build_health_info()))
         if tool_name == "servant_list_plugins":
-            payload = _sanitize_plugin_list(self.plugin_manager.list_plugins())
-            return 200, _base_headers(), _jsonrpc_result(req_id, _tool_result_payload(payload))
+            self._record("tool_call", status=200, duration_ms=(time.monotonic() - start_t) * 1000, tool=tool_name, role=role, inc_tool=True)
+            return 200, _base_headers(), _jsonrpc_result(req_id, _tool_result_payload(_sanitize_plugin_list(self.plugin_manager.list_plugins())))
+        if tool_name == "servant_plugin_validate":
+            res = _validate_candidate_manifest(args.get("manifest"), self.runtime)
+            self._record("tool_call", status=200, duration_ms=(time.monotonic() - start_t) * 1000, tool=tool_name, role=role, inc_tool=True)
+            return 200, _base_headers(), _jsonrpc_result(req_id, _tool_result_payload(res, False))
+        if tool_name == "servant_tail_logs":
+            raw_limit = args.get("limit", 20)
+            limit = int(raw_limit) if isinstance(raw_limit, (int, float)) and not isinstance(raw_limit, bool) else 20
+            limit = max(1, min(MAX_LOG_ENTRIES, limit))
+            with self._lock:
+                entries = list(self._log_buffer)[-limit:]
+                total_buf = len(self._log_buffer)
+            self._record("tool_call", status=200, duration_ms=(time.monotonic() - start_t) * 1000, tool=tool_name, role=role, inc_tool=True)
+            return 200, _base_headers(), _jsonrpc_result(req_id, _tool_result_payload({"entries": entries, "totalBuffered": total_buf}))
         return None
 
     def _prepare_dispatch(
         self,
         parsed: dict[str, Any],
         headers: dict[str, Any] | None,
-    ) -> tuple[tuple[str, dict[str, Any]] | None, tuple[int, dict[str, str], dict[str, Any] | None] | None]:
+        start_t: float,
+    ) -> tuple[tuple[str, dict[str, Any], str] | None, tuple[int, dict[str, str], dict[str, Any] | None] | None]:
         req_id = parsed["id"]
         params = parsed["params"]
+        auth = parsed["auth"]
+        role = auth["role"]
         tool_name = str(params.get("name") or "")
         args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
 
         if tool_name == "servant_invoke_plugin":
-            plugin_id = str(args.get("pluginId") or "").strip() if isinstance(args.get("pluginId"), str) else ""
-            raw_path = str(args.get("path") or "").strip() if isinstance(args.get("path"), str) else ""
+            plugin_id = args.get("pluginId").strip() if isinstance(args.get("pluginId"), str) else ""
+            raw_path = args.get("path").strip() if isinstance(args.get("path"), str) else ""
             invoke_method = str(args.get("method") or "GET").upper()
             if (
                 not plugin_id
@@ -628,60 +945,89 @@ class McpServer:
                 or ".." in raw_path
                 or invoke_method not in ALLOWED_INVOKE_METHOD_SET
             ):
+                self._record("invalid_params", status=200, duration_ms=(time.monotonic() - start_t) * 1000, tool=tool_name, method=invoke_method, role=role, is_error=True, inc_tool=True)
                 return None, (
                     200,
                     _base_headers(),
-                    _jsonrpc_error(
+                    _jsonrpc_error(req_id, -32602, "Invalid pluginId, method, or path for servant_invoke_plugin", "INVALID_PARAMS"),
+                )
+            if auth["readOnly"] and invoke_method not in READONLY_METHODS:
+                self._record("readonly_denied", status=403, duration_ms=(time.monotonic() - start_t) * 1000, tool=tool_name, method=invoke_method, role=role, is_error=True, inc_tool=True)
+                return None, (
+                    200,
+                    _base_headers(),
+                    _jsonrpc_error(req_id, -32004, "Read-only MCP token cannot invoke mutating methods", "READ_ONLY_TOKEN"),
+                )
+            query = _normalize_query(args.get("query"))
+            if args.get("dry_run") is True:
+                plugins = self.plugin_manager.list_plugins().get("plugins") or []
+                found = any(isinstance(p, dict) and p.get("id") == plugin_id and p.get("status") == "active" for p in plugins)
+                self._record("tool_dry_run", status=200 if found else 404, duration_ms=(time.monotonic() - start_t) * 1000, tool=tool_name, method=invoke_method, role=role, inc_tool=True)
+                return None, (
+                    200,
+                    _base_headers(),
+                    _jsonrpc_result(
                         req_id,
-                        -32602,
-                        "Invalid pluginId, method, or path for servant_invoke_plugin",
-                        "INVALID_PARAMS",
+                        _tool_result_payload(
+                            {
+                                "dryRun": True,
+                                "pluginActive": found,
+                                "wouldInvoke": {"pluginId": plugin_id, "method": invoke_method, "path": raw_path, "query": query},
+                                "role": role,
+                                "readOnly": auth["readOnly"],
+                            },
+                            not found,
+                        ),
                     ),
                 )
             return (
                 plugin_id,
-                {
-                    "method": invoke_method,
-                    "path": raw_path,
-                    "query": _normalize_query(args.get("query")),
-                    "headers": _sanitize_headers(headers),
-                    "body": args.get("body"),
-                },
+                {"method": invoke_method, "path": raw_path, "query": query, "headers": _sanitize_headers(headers), "body": args.get("body")},
+                tool_name,
             ), None
 
         dynamic_entries = _build_dynamic_plugin_tools(self.plugin_manager.list_plugins().get("plugins") or [])
         match = next((e for e in dynamic_entries if e["tool"]["name"] == tool_name), None)
         if match is None:
-            return None, (
-                200,
-                _base_headers(),
-                _jsonrpc_error(req_id, -32602, f"Unknown tool: {tool_name}", "TOOL_NOT_FOUND"),
-            )
+            self._record("tool_not_found", status=200, duration_ms=(time.monotonic() - start_t) * 1000, tool=tool_name, role=role, is_error=True, inc_tool=True)
+            return None, (200, _base_headers(), _jsonrpc_error(req_id, -32602, f"Unknown tool: {tool_name}", "TOOL_NOT_FOUND"))
 
         route_method = match["routeMethod"]
         dispatch_method = str(args.get("method") or "GET").upper() if route_method == "ALL" else route_method
         if dispatch_method not in ALLOWED_INVOKE_METHOD_SET:
-            return None, (
-                200,
-                _base_headers(),
-                _jsonrpc_error(req_id, -32602, f"Invalid HTTP method: {dispatch_method}", "INVALID_PARAMS"),
-            )
+            self._record("invalid_params", status=200, duration_ms=(time.monotonic() - start_t) * 1000, tool=tool_name, method=dispatch_method, role=role, is_error=True, inc_tool=True)
+            return None, (200, _base_headers(), _jsonrpc_error(req_id, -32602, f"Invalid HTTP method: {dispatch_method}", "INVALID_PARAMS"))
+        effective_ro = dispatch_method in READONLY_METHODS if route_method == "ALL" else match["readOnly"]
+        if auth["readOnly"] and not effective_ro:
+            self._record("readonly_denied", status=403, duration_ms=(time.monotonic() - start_t) * 1000, tool=tool_name, method=dispatch_method, role=role, is_error=True, inc_tool=True)
+            return None, (200, _base_headers(), _jsonrpc_error(req_id, -32004, "Read-only MCP token cannot invoke mutating plugin tools", "READ_ONLY_TOKEN"))
         target_path = _materialize_path(match["routePath"], args.get("pathParams"))
         if ".." in target_path:
+            self._record("invalid_params", status=200, duration_ms=(time.monotonic() - start_t) * 1000, tool=tool_name, method=dispatch_method, role=role, is_error=True, inc_tool=True)
+            return None, (200, _base_headers(), _jsonrpc_error(req_id, -32602, "Invalid route path parameters", "INVALID_PARAMS"))
+        query = _normalize_query(args.get("query"))
+        if args.get("dry_run") is True:
+            self._record("tool_dry_run", status=200, duration_ms=(time.monotonic() - start_t) * 1000, tool=tool_name, method=dispatch_method, role=role, inc_tool=True)
             return None, (
                 200,
                 _base_headers(),
-                _jsonrpc_error(req_id, -32602, "Invalid route path parameters", "INVALID_PARAMS"),
+                _jsonrpc_result(
+                    req_id,
+                    _tool_result_payload(
+                        {
+                            "dryRun": True,
+                            "pluginActive": True,
+                            "wouldInvoke": {"pluginId": match["pluginId"], "method": dispatch_method, "path": target_path, "query": query},
+                            "role": role,
+                            "readOnly": auth["readOnly"],
+                        }
+                    ),
+                ),
             )
         return (
             match["pluginId"],
-            {
-                "method": dispatch_method,
-                "path": target_path,
-                "query": _normalize_query(args.get("query")),
-                "headers": _sanitize_headers(headers),
-                "body": args.get("body"),
-            },
+            {"method": dispatch_method, "path": target_path, "query": query, "headers": _sanitize_headers(headers), "body": args.get("body")},
+            tool_name,
         ), None
 
     def handle_request(
@@ -691,38 +1037,41 @@ class McpServer:
         headers: dict[str, Any] | None,
         raw_body: bytes,
     ) -> tuple[int, dict[str, str], dict[str, Any] | None]:
-        parsed, err_resp = self._precheck(method, headers, raw_body)
+        start_t = time.monotonic()
+        parsed, err_resp = self._precheck(method, headers, raw_body, start_t)
         if err_resp is not None:
             return err_resp
         assert parsed is not None
 
-        non_dispatch = self._resolve_non_dispatch(parsed)
+        non_dispatch = self._resolve_non_dispatch(parsed, start_t)
         if non_dispatch is not None:
             return non_dispatch
 
-        dispatch_args, disp_err = self._prepare_dispatch(parsed, headers)
+        dispatch_args, disp_err = self._prepare_dispatch(parsed, headers, start_t)
         if disp_err is not None:
             return disp_err
         assert dispatch_args is not None
 
         req_id = parsed["id"]
-        plugin_id, req_input = dispatch_args
+        role = parsed["auth"]["role"]
+        plugin_id, req_input, tool_name = dispatch_args
         try:
             dispatched = self.plugin_manager.dispatch(plugin_id, req_input)
-            is_err = int(dispatched.get("status") or 200) >= 400
+            resp_status = int(dispatched.get("status") or 200)
+            is_err = resp_status >= 400
+            self._record("tool_error" if is_err else "tool_call", status=resp_status, duration_ms=(time.monotonic() - start_t) * 1000, tool=tool_name, method=req_input["method"], role=role, is_error=is_err, inc_tool=True)
             return 200, _base_headers(), _jsonrpc_result(req_id, _tool_result_payload(dispatched, is_err))
         except PluginHttpError as exc:
+            self._record("tool_error", status=500, duration_ms=(time.monotonic() - start_t) * 1000, tool=tool_name, method=req_input["method"], role=role, is_error=True, inc_tool=True)
             return 200, _base_headers(), _jsonrpc_result(req_id, _tool_result_payload(exc.to_envelope(), True))
         except Exception:
+            self._record("tool_error", status=500, duration_ms=(time.monotonic() - start_t) * 1000, tool=tool_name, method=req_input["method"], role=role, is_error=True, inc_tool=True)
             return (
                 200,
                 _base_headers(),
                 _jsonrpc_result(
                     req_id,
-                    _tool_result_payload(
-                        {"error": True, "code": "PLUGIN_LOAD_FAILED", "message": "Plugin invocation failed"},
-                        True,
-                    ),
+                    _tool_result_payload({"error": True, "code": "PLUGIN_LOAD_FAILED", "message": "Plugin invocation failed"}, True),
                 ),
             )
 
@@ -733,37 +1082,40 @@ class McpServer:
         headers: dict[str, Any] | None,
         raw_body: bytes,
     ) -> tuple[int, dict[str, str], dict[str, Any] | None]:
-        parsed, err_resp = self._precheck(method, headers, raw_body)
+        start_t = time.monotonic()
+        parsed, err_resp = self._precheck(method, headers, raw_body, start_t)
         if err_resp is not None:
             return err_resp
         assert parsed is not None
 
-        non_dispatch = self._resolve_non_dispatch(parsed)
+        non_dispatch = self._resolve_non_dispatch(parsed, start_t)
         if non_dispatch is not None:
             return non_dispatch
 
-        dispatch_args, disp_err = self._prepare_dispatch(parsed, headers)
+        dispatch_args, disp_err = self._prepare_dispatch(parsed, headers, start_t)
         if disp_err is not None:
             return disp_err
         assert dispatch_args is not None
 
         req_id = parsed["id"]
-        plugin_id, req_input = dispatch_args
+        role = parsed["auth"]["role"]
+        plugin_id, req_input, tool_name = dispatch_args
         try:
             dispatched = await self.plugin_manager.dispatch_async(plugin_id, req_input)
-            is_err = int(dispatched.get("status") or 200) >= 400
+            resp_status = int(dispatched.get("status") or 200)
+            is_err = resp_status >= 400
+            self._record("tool_error" if is_err else "tool_call", status=resp_status, duration_ms=(time.monotonic() - start_t) * 1000, tool=tool_name, method=req_input["method"], role=role, is_error=is_err, inc_tool=True)
             return 200, _base_headers(), _jsonrpc_result(req_id, _tool_result_payload(dispatched, is_err))
         except PluginHttpError as exc:
+            self._record("tool_error", status=500, duration_ms=(time.monotonic() - start_t) * 1000, tool=tool_name, method=req_input["method"], role=role, is_error=True, inc_tool=True)
             return 200, _base_headers(), _jsonrpc_result(req_id, _tool_result_payload(exc.to_envelope(), True))
         except Exception:
+            self._record("tool_error", status=500, duration_ms=(time.monotonic() - start_t) * 1000, tool=tool_name, method=req_input["method"], role=role, is_error=True, inc_tool=True)
             return (
                 200,
                 _base_headers(),
                 _jsonrpc_result(
                     req_id,
-                    _tool_result_payload(
-                        {"error": True, "code": "PLUGIN_LOAD_FAILED", "message": "Plugin invocation failed"},
-                        True,
-                    ),
+                    _tool_result_payload({"error": True, "code": "PLUGIN_LOAD_FAILED", "message": "Plugin invocation failed"}, True),
                 ),
             )

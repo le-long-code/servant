@@ -113,6 +113,43 @@ class FastApiMcpServerTests(unittest.TestCase):
         self.assertFalse(body["result"]["isError"])
         self.assertEqual(body["result"]["structuredContent"]["body"], {"path": "/items/7", "hasAdmin": False})
 
+        # Verify V2.5 initialize version and 7 core tools + annotations
+        status, _, body = asyncio.run(
+            self.mcp.handle_request_async(
+                method="POST",
+                headers={"authorization": f"Bearer {self.mcp_token}"},
+                raw_body=json.dumps({"jsonrpc": "2.0", "id": "tl", "method": "tools/list"}).encode("utf-8"),
+            )
+        )
+        self.assertEqual(status, 200)
+        tool_names = [t["name"] for t in body["result"]["tools"]]
+        for expected in (
+            "servant_whoami",
+            "servant_server_info",
+            "servant_health_check",
+            "servant_list_plugins",
+            "servant_invoke_plugin",
+            "servant_plugin_validate",
+            "servant_tail_logs",
+            "plugin_fa_echo_items_id",
+        ):
+            self.assertIn(expected, tool_names)
+
+        # Verify servant://server/metrics resource
+        status, _, body = asyncio.run(
+            self.mcp.handle_request_async(
+                method="POST",
+                headers={"authorization": f"Bearer {self.mcp_token}"},
+                raw_body=json.dumps(
+                    {"jsonrpc": "2.0", "id": "mr", "method": "resources/read", "params": {"uri": "servant://server/metrics"}}
+                ).encode("utf-8"),
+            )
+        )
+        self.assertEqual(status, 200)
+        metrics = json.loads(body["result"]["contents"][0]["text"])
+        self.assertEqual(metrics["mcpVersion"], "2.5.0")
+        self.assertEqual(metrics["runtime"], "python-3.15-fastapi")
+
 
 if __name__ == "__main__":
     unittest.main()

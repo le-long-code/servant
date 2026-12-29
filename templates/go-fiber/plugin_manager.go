@@ -107,8 +107,12 @@ func newPluginErrorDetails(status int, code, message string, details map[string]
 }
 
 type ManifestRoute struct {
-	Method string `json:"method"`
-	Path   string `json:"path"`
+	Method       string         `json:"method"`
+	Path         string         `json:"path"`
+	Description  string         `json:"description,omitempty"`
+	ReadOnly     *bool          `json:"readOnly,omitempty"`
+	InputSchema  map[string]any `json:"inputSchema,omitempty"`
+	OutputSchema map[string]any `json:"outputSchema,omitempty"`
 }
 
 type ManifestLimits struct {
@@ -616,7 +620,7 @@ func ValidateManifest(raw []byte) (*Manifest, *PluginHTTPError) {
 				continue
 			}
 			for rk := range rm {
-				if rk != "method" && rk != "path" {
+				if rk != "method" && rk != "path" && rk != "description" && rk != "readOnly" && rk != "inputSchema" && rk != "outputSchema" {
 					errs = append(errs, fmt.Sprintf("routes[%d] has unexpected property: %s", idx, rk))
 				}
 			}
@@ -628,7 +632,41 @@ func ValidateManifest(raw []byte) (*Manifest, *PluginHTTPError) {
 			if !pOk || strings.Contains(pVal, "..") || !routeCharsRe.MatchString(pVal) {
 				errs = append(errs, fmt.Sprintf("routes[%d].path must start with / without ..", idx))
 			}
-			manifest.Routes = append(manifest.Routes, ManifestRoute{Method: mVal, Path: pVal})
+			route := ManifestRoute{Method: mVal, Path: pVal}
+			if rawDesc, exists := rm["description"]; exists && rawDesc != nil {
+				desc, dOk := rawDesc.(string)
+				if !dOk || len(desc) > 240 {
+					errs = append(errs, fmt.Sprintf("routes[%d].description must be a string <= 240 chars", idx))
+				} else {
+					route.Description = desc
+				}
+			}
+			if rawRO, exists := rm["readOnly"]; exists && rawRO != nil {
+				ro, roOk := rawRO.(bool)
+				if !roOk {
+					errs = append(errs, fmt.Sprintf("routes[%d].readOnly must be a boolean", idx))
+				} else {
+					roCopy := ro
+					route.ReadOnly = &roCopy
+				}
+			}
+			if rawIn, exists := rm["inputSchema"]; exists && rawIn != nil {
+				inMap, inOk := rawIn.(map[string]any)
+				if !inOk {
+					errs = append(errs, fmt.Sprintf("routes[%d].inputSchema must be an object", idx))
+				} else {
+					route.InputSchema = inMap
+				}
+			}
+			if rawOut, exists := rm["outputSchema"]; exists && rawOut != nil {
+				outMap, outOk := rawOut.(map[string]any)
+				if !outOk {
+					errs = append(errs, fmt.Sprintf("routes[%d].outputSchema must be an object", idx))
+				} else {
+					route.OutputSchema = outMap
+				}
+			}
+			manifest.Routes = append(manifest.Routes, route)
 		}
 	}
 

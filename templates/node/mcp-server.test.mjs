@@ -130,7 +130,7 @@ test('node /mcp enforces fail-closed MCP_TOKEN, Origin guard, methods, and auto-
     });
     assert.equal(notifRes.status, 202);
 
-    // 8. Core tools & resources
+    // 8. Core tools (7), annotations & resources (3)
     const toolsRes = await fetch(`${baseUrl}/mcp`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${mcpToken}` },
@@ -139,7 +139,30 @@ test('node /mcp enforces fail-closed MCP_TOKEN, Origin guard, methods, and auto-
     const toolsBody = await toolsRes.json();
     assert.deepEqual(
       toolsBody.result.tools.map((t) => t.name),
-      ['servant_server_info', 'servant_health_check', 'servant_list_plugins', 'servant_invoke_plugin']
+      [
+        'servant_whoami',
+        'servant_server_info',
+        'servant_health_check',
+        'servant_list_plugins',
+        'servant_invoke_plugin',
+        'servant_plugin_validate',
+        'servant_tail_logs',
+      ]
+    );
+    const whoamiTool = toolsBody.result.tools.find((t) => t.name === 'servant_whoami');
+    assert.equal(whoamiTool.annotations.readOnlyHint, true);
+    const invokeTool = toolsBody.result.tools.find((t) => t.name === 'servant_invoke_plugin');
+    assert.equal(invokeTool.annotations.readOnlyHint, false);
+
+    const resList = await fetch(`${baseUrl}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${mcpToken}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 'rl1', method: 'resources/list' }),
+    });
+    const resListBody = await resList.json();
+    assert.deepEqual(
+      resListBody.result.resources.map((r) => r.uri),
+      ['servant://server/info', 'servant://plugins/registry', 'servant://server/metrics']
     );
 
     const resRead = await fetch(`${baseUrl}/mcp`, {
@@ -159,7 +182,23 @@ test('node /mcp enforces fail-closed MCP_TOKEN, Origin guard, methods, and auto-
     const resReadBody = await resRead.json();
     const info = JSON.parse(resReadBody.result.contents[0].text);
     assert.equal(info.runtime, 'node-26-lts');
+    assert.equal(info.mcpVersion, '2.5.0');
     assert.equal(info.protocolVersion, MCP_PROTOCOL_REVISION);
+
+    const metricsRes = await fetch(`${baseUrl}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${mcpToken}` },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'rm1',
+        method: 'resources/read',
+        params: { uri: 'servant://server/metrics' },
+      }),
+    });
+    const metrics = JSON.parse((await metricsRes.json()).result.contents[0].text);
+    assert.equal(metrics.mcpVersion, '2.5.0');
+    assert.ok(metrics.totalMcpRequests >= 1);
+    assert.ok(metrics.rssBytes > 0);
 
     // 9. Admin mutation denied via MCP
     const adminRes = await fetch(`${baseUrl}/mcp`, {

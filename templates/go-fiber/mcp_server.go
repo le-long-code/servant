@@ -7,27 +7,47 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"regexp"
+	"runtime"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
 const (
 	MCPProtocolRevision = "2026-07-28"
-	MCPServerVersion    = "2.4.0"
+	MCPServerVersion    = "2.5.0"
 	MaxMCPBodyBytes     = 1024 * 1024 // 1 MiB
+	MaxMCPLogEntries    = 50
+	MaxMCPLatencySmps   = 200
 )
 
 var (
 	mcpStartedAt       = time.Now()
 	mcpRouteParamRe    = regexp.MustCompile(`:([a-zA-Z0-9_]+)`)
 	mcpNonAlnumRe      = regexp.MustCompile(`[^a-z0-9]+`)
+	mcpPluginIDRe      = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,48}$`)
+	mcpSemverRe        = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`)
+	mcpEntryCharsRe    = regexp.MustCompile(`^[a-zA-Z0-9._/-]+\.(mjs|py|wasm|php)$`)
+	mcpSHA256Re        = regexp.MustCompile(`^[a-f0-9]{64}$`)
 	mcpAllowedMethods  = []string{"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
 	mcpAllowedMethodMp = map[string]bool{
 		"GET": true, "POST": true, "PUT": true, "PATCH": true,
 		"DELETE": true, "HEAD": true, "OPTIONS": true,
+	}
+	mcpReadOnlyMethods = map[string]bool{
+		"GET": true, "HEAD": true, "OPTIONS": true,
+	}
+	mcpAllowedRuntimes = map[string]bool{
+		"node-26": true, "python-3.15": true, "go-1.27": true, "php-8.6": true,
+	}
+	mcpAllowedRouteMethods = map[string]bool{
+		"GET": true, "POST": true, "PUT": true, "PATCH": true,
+		"DELETE": true, "HEAD": true, "OPTIONS": true, "ALL": true,
 	}
 	mcpStrippedHeaders = map[string]bool{
 		"authorization":             true,
@@ -46,19 +66,46 @@ type MCPResponse struct {
 }
 
 type MCPServerOptions struct {
-	Runtime           string
-	Tier              string
-	GetMCPToken       func() string
-	GetAllowedOrigins func() string
+	Runtime             string
+	Tier                string
+	GetMCPToken         func() string
+	GetMCPTokenPrevious func() string
+	GetMCPReadOnlyToken func() string
+	GetAllowedOrigins   func() string
+}
+
+type mcpAuthContext struct {
+	role         string
+	readOnly     bool
+	rotationSlot string
+}
+
+type mcpLogEntry struct {
+	Timestamp  string  `json:"timestamp"`
+	Event      string  `json:"event"`
+	Tool       *string `json:"tool"`
+	Method     *string `json:"method"`
+	Status     int     `json:"status"`
+	DurationMs float64 `json:"durationMs"`
+	Role       *string `json:"role"`
 }
 
 // MCPServer implements the stateless Streamable HTTP MCP 2026-07-28 server over PluginManager.
 type MCPServer struct {
-	pm                *PluginManager
-	runtime           string
-	tier              string
-	getMCPToken       func() string
-	getAllowedOrigins func() string
+	pm                  *PluginManager
+	runtime             string
+	tier                string
+	getMCPToken         func() string
+	getMCPTokenPrevious func() string
+	getMCPReadOnlyToken func() string
+	getAllowedOrigins   func() string
+
+	mu             sync.Mutex
+	totalRequests  int64
+	totalToolCalls int64
+	totalErrors    int64
+	latencySamples []float64
+	logBuffer      []mcpLogEntry
 }
 
 func NewMCPServer(pm *PluginManager, opts MCPServerOptions) *MCPServer {
@@ -74,17 +121,148 @@ func NewMCPServer(pm *PluginManager, opts MCPServerOptions) *MCPServer {
 	if getToken == nil {
 		getToken = func() string { return os.Getenv("MCP_TOKEN") }
 	}
+	getPrev := opts.GetMCPTokenPrevious
+	if getPrev == nil {
+		getPrev = func() string { return os.Getenv("MCP_TOKEN_PREVIOUS") }
+	}
+	getRO := opts.GetMCPReadOnlyToken
+	if getRO == nil {
+		getRO = func() string { return os.Getenv("MCP_READONLY_TOKEN") }
+	}
 	getOrigins := opts.GetAllowedOrigins
 	if getOrigins == nil {
 		getOrigins = func() string { return os.Getenv("MCP_ALLOWED_ORIGINS") }
 	}
 	return &MCPServer{
-		pm:                pm,
-		runtime:           rt,
-		tier:              tier,
-		getMCPToken:       getToken,
-		getAllowedOrigins: getOrigins,
+		pm:                  pm,
+		runtime:             rt,
+		tier:                tier,
+		getMCPToken:         getToken,
+		getMCPTokenPrevious: getPrev,
+		getMCPReadOnlyToken: getRO,
+		getAllowedOrigins:   getOrigins,
+		latencySamples:      make([]float64, 0, MaxMCPLatencySmps),
+		logBuffer:           make([]mcpLogEntry, 0, MaxMCPLogEntries),
 	}
+}
+
+func mcpRound2(v float64) float64 {
+	if v < 0 {
+		v = 0
+	}
+	return math.Round(v*100) / 100
+}
+
+func mcpStrPtr(s string) *string {
+	if s == "" {
+		return nil
+	}
+	c := s
+	return &c
+}
+
+func mcpReadOnlyAnnotations() map[string]bool {
+	return map[string]bool{
+		"readOnlyHint":    true,
+		"destructiveHint": false,
+		"idempotentHint":  true,
+		"openWorldHint":   false,
+	}
+}
+
+func mcpMutatingAnnotations() map[string]bool {
+	return map[string]bool{
+		"readOnlyHint":    false,
+		"destructiveHint": false,
+		"idempotentHint":  false,
+		"openWorldHint":   false,
+	}
+}
+
+func mcpRouteAnnotations(routeMethod string, explicitRO *bool) map[string]bool {
+	if explicitRO != nil {
+		ro := *explicitRO
+		return map[string]bool{
+			"readOnlyHint":    ro,
+			"destructiveHint": (!ro) && routeMethod == "DELETE",
+			"idempotentHint":  ro || routeMethod == "PUT" || routeMethod == "DELETE",
+			"openWorldHint":   false,
+		}
+	}
+	if mcpReadOnlyMethods[routeMethod] {
+		return mcpReadOnlyAnnotations()
+	}
+	if routeMethod == "DELETE" {
+		return map[string]bool{
+			"readOnlyHint":    false,
+			"destructiveHint": true,
+			"idempotentHint":  true,
+			"openWorldHint":   false,
+		}
+	}
+	if routeMethod == "PUT" {
+		return map[string]bool{
+			"readOnlyHint":    false,
+			"destructiveHint": false,
+			"idempotentHint":  true,
+			"openWorldHint":   false,
+		}
+	}
+	return mcpMutatingAnnotations()
+}
+
+func (s *MCPServer) record(event string, status int, start time.Time, tool, method, role string, isError, incTool bool) {
+	dur := mcpRound2(float64(time.Since(start).Microseconds()) / 1000.0)
+	entry := mcpLogEntry{
+		Timestamp:  time.Now().UTC().Format(time.RFC3339Nano),
+		Event:      event,
+		Tool:       mcpStrPtr(tool),
+		Method:     mcpStrPtr(method),
+		Status:     status,
+		DurationMs: dur,
+		Role:       mcpStrPtr(role),
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if incTool {
+		s.totalToolCalls++
+	}
+	if isError {
+		s.totalErrors++
+	}
+	if len(s.latencySamples) >= MaxMCPLatencySmps {
+		copy(s.latencySamples, s.latencySamples[1:])
+		s.latencySamples[len(s.latencySamples)-1] = dur
+	} else {
+		s.latencySamples = append(s.latencySamples, dur)
+	}
+	if len(s.logBuffer) >= MaxMCPLogEntries {
+		copy(s.logBuffer, s.logBuffer[1:])
+		s.logBuffer[len(s.logBuffer)-1] = entry
+	} else {
+		s.logBuffer = append(s.logBuffer, entry)
+	}
+}
+
+func mcpComputeLatencyStats(samples []float64) (float64, float64) {
+	if len(samples) == 0 {
+		return 0, 0
+	}
+	var sum float64
+	ordered := make([]float64, len(samples))
+	copy(ordered, samples)
+	for _, v := range ordered {
+		sum += v
+	}
+	sort.Float64s(ordered)
+	idx := int(math.Ceil(float64(len(ordered))*0.95)) - 1
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(ordered) {
+		idx = len(ordered) - 1
+	}
+	return mcpRound2(sum / float64(len(ordered))), mcpRound2(ordered[idx])
 }
 
 func mcpBaseHeaders(extra map[string]string) map[string]string {
@@ -278,10 +456,128 @@ func mcpNormalizeQuery(raw any) map[string]string {
 	return out
 }
 
+func mcpNormalizeHostRuntime(raw string) string {
+	switch {
+	case strings.HasPrefix(raw, "node-"):
+		return "node-26"
+	case strings.HasPrefix(raw, "python-"):
+		return "python-3.15"
+	case strings.HasPrefix(raw, "go-"):
+		return "go-1.27"
+	case strings.HasPrefix(raw, "php-"):
+		return "php-8.6"
+	default:
+		return raw
+	}
+}
+
+func mcpValidEntryPath(entry string) bool {
+	if entry == "" || len(entry) > 128 {
+		return false
+	}
+	if strings.HasPrefix(entry, "/") || strings.HasPrefix(entry, `\`) || strings.Contains(entry, "..") {
+		return false
+	}
+	if len(entry) >= 2 && entry[1] == ':' && ((entry[0] >= 'A' && entry[0] <= 'Z') || (entry[0] >= 'a' && entry[0] <= 'z')) {
+		return false
+	}
+	return mcpEntryCharsRe.MatchString(entry)
+}
+
+func mcpValidateCandidateManifest(raw any, hostRuntime string) map[string]any {
+	normHost := mcpNormalizeHostRuntime(hostRuntime)
+	manifest, ok := raw.(map[string]any)
+	if !ok {
+		return map[string]any{
+			"valid":              false,
+			"errors":             []string{"manifest must be a JSON object"},
+			"derivedTools":       []map[string]any{},
+			"hostRuntime":        normHost,
+			"matchesHostRuntime": false,
+		}
+	}
+
+	errs := []string{}
+	pid, _ := manifest["id"].(string)
+	if !mcpPluginIDRe.MatchString(pid) {
+		errs = append(errs, "id must match ^[a-z0-9][a-z0-9-]{1,48}$")
+	}
+	name, _ := manifest["name"].(string)
+	if strings.TrimSpace(name) == "" || len(name) > 80 {
+		errs = append(errs, "name must be a non-empty string (max 80 chars)")
+	}
+	ver, _ := manifest["version"].(string)
+	if !mcpSemverRe.MatchString(ver) {
+		errs = append(errs, "version must be a valid SemVer 2.0.0 string")
+	}
+	rt, _ := manifest["runtime"].(string)
+	if !mcpAllowedRuntimes[rt] {
+		errs = append(errs, "runtime must be one of: node-26, python-3.15, go-1.27, php-8.6")
+	}
+	entry, _ := manifest["entry"].(string)
+	if !mcpValidEntryPath(entry) {
+		errs = append(errs, "entry must be a safe relative POSIX path ending in .mjs, .py, .wasm, or .php")
+	}
+	checksum, _ := manifest["checksumSha256"].(string)
+	if !mcpSHA256Re.MatchString(checksum) {
+		errs = append(errs, "checksumSha256 must be a 64-character lowercase hex SHA-256 digest")
+	}
+
+	derivedTools := []map[string]any{}
+	used := make(map[string]bool)
+	routes, rOk := manifest["routes"].([]any)
+	if !rOk || len(routes) == 0 || len(routes) > 64 {
+		errs = append(errs, "routes must be a non-empty array (1-64 items)")
+	} else {
+		for idx, item := range routes {
+			rMap, ok := item.(map[string]any)
+			if !ok {
+				errs = append(errs, fmt.Sprintf("routes[%d] must be an object", idx))
+				continue
+			}
+			rmRaw, _ := rMap["method"].(string)
+			rm := strings.ToUpper(rmRaw)
+			rp, _ := rMap["path"].(string)
+			if !mcpAllowedRouteMethods[rm] {
+				errs = append(errs, fmt.Sprintf("routes[%d].method is invalid", idx))
+			}
+			if !strings.HasPrefix(rp, "/") || strings.Contains(rp, "..") {
+				errs = append(errs, fmt.Sprintf("routes[%d].path must start with / and not contain ..", idx))
+			}
+			var explicitRO *bool
+			if roVal, exists := rMap["readOnly"].(bool); exists {
+				roCopy := roVal
+				explicitRO = &roCopy
+			}
+			if pid != "" && rp != "" {
+				methodForName := rm
+				if methodForName == "" {
+					methodForName = "ALL"
+				}
+				derivedTools = append(derivedTools, map[string]any{
+					"name":        mcpBuildToolName(pid, rp, methodForName, used),
+					"method":      methodForName,
+					"path":        rp,
+					"annotations": mcpRouteAnnotations(methodForName, explicitRO),
+				})
+			}
+		}
+	}
+
+	return map[string]any{
+		"valid":              len(errs) == 0,
+		"errors":             errs,
+		"derivedTools":       derivedTools,
+		"hostRuntime":        normHost,
+		"matchesHostRuntime": rt == normHost,
+	}
+}
+
 type mcpDynamicTool struct {
 	pluginID    string
 	routeMethod string
 	routePath   string
+	readOnly    bool
 	tool        map[string]any
 }
 
@@ -312,15 +608,23 @@ func mcpBuildDynamicTools(plugins []PluginSummary) []mcpDynamicTool {
 			}
 			toolName := mcpBuildToolName(p.ID, r.Path, rm, used)
 			paramNames := mcpExtractPathParams(r.Path)
+			annotations := mcpRouteAnnotations(rm, r.ReadOnly)
 
+			var bodySchema any = map[string]any{"description": "Optional JSON or text request body."}
+			if r.InputSchema != nil {
+				bodySchema = r.InputSchema
+			}
 			props := map[string]any{
 				"query": map[string]any{
 					"type":                 "object",
 					"additionalProperties": map[string]any{"type": "string"},
 					"description":          "Optional URL query parameters.",
 				},
-				"body": map[string]any{
-					"description": "Optional JSON or text request body.",
+				"body": bodySchema,
+				"dry_run": map[string]any{
+					"type":        "boolean",
+					"description": "Validate request and preview dispatch without executing plugin code.",
+					"default":     false,
 				},
 			}
 			if rm == "ALL" {
@@ -343,19 +647,31 @@ func mcpBuildDynamicTools(plugins []PluginSummary) []mcpDynamicTool {
 				}
 			}
 
+			desc := fmt.Sprintf("Invoke active plugin %q route %s %s.", p.ID, rm, r.Path)
+			if strings.TrimSpace(r.Description) != "" {
+				desc = fmt.Sprintf("%s (%s %s on plugin %q)", strings.TrimSpace(r.Description), rm, r.Path, p.ID)
+			}
+
+			toolDef := map[string]any{
+				"name":        toolName,
+				"description": desc,
+				"annotations": annotations,
+				"inputSchema": map[string]any{
+					"type":                 "object",
+					"properties":           props,
+					"additionalProperties": false,
+				},
+			}
+			if r.OutputSchema != nil {
+				toolDef["outputSchema"] = r.OutputSchema
+			}
+
 			entries = append(entries, mcpDynamicTool{
 				pluginID:    p.ID,
 				routeMethod: rm,
 				routePath:   r.Path,
-				tool: map[string]any{
-					"name":        toolName,
-					"description": fmt.Sprintf("Invoke active plugin %q route %s %s.", p.ID, rm, r.Path),
-					"inputSchema": map[string]any{
-						"type":                 "object",
-						"properties":           props,
-						"additionalProperties": false,
-					},
-				},
+				readOnly:    annotations["readOnlyHint"],
+				tool:        toolDef,
 			})
 		}
 	}
@@ -392,6 +708,24 @@ func (s *MCPServer) sanitizePluginList() map[string]any {
 	return map[string]any{
 		"revision": rev,
 		"plugins":  out,
+	}
+}
+
+func (s *MCPServer) buildWhoAmI(auth mcpAuthContext) map[string]any {
+	scope := "all core and active plugin tools"
+	if auth.readOnly {
+		scope = "read-only core and plugin tools"
+	}
+	return map[string]any{
+		"service":           "servant",
+		"runtime":           s.runtime,
+		"tier":              s.tier,
+		"role":              auth.role,
+		"readOnly":          auth.readOnly,
+		"rotationSlot":      auth.rotationSlot,
+		"mcpVersion":        MCPServerVersion,
+		"protocolVersion":   MCPProtocolRevision,
+		"allowedToolsScope": scope,
 	}
 }
 
@@ -437,26 +771,80 @@ func (s *MCPServer) buildHealthInfo() map[string]any {
 	}
 }
 
+func (s *MCPServer) buildMetricsInfo() map[string]any {
+	rev, plugins := s.snapshotPlugins()
+	activeCount := 0
+	for _, p := range plugins {
+		if p.Status == "active" {
+			activeCount++
+		}
+	}
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+
+	s.mu.Lock()
+	totalReq := s.totalRequests
+	totalTools := s.totalToolCalls
+	totalErr := s.totalErrors
+	samples := make([]float64, len(s.latencySamples))
+	copy(samples, s.latencySamples)
+	recentErr := 0
+	for _, e := range s.logBuffer {
+		if e.Status >= 400 || e.Event == "tool_error" {
+			recentErr++
+		}
+	}
+	s.mu.Unlock()
+
+	avgMs, p95Ms := mcpComputeLatencyStats(samples)
+	return map[string]any{
+		"runtime":           s.runtime,
+		"tier":              s.tier,
+		"mcpVersion":        MCPServerVersion,
+		"protocolVersion":   MCPProtocolRevision,
+		"uptimeSeconds":     int(time.Since(mcpStartedAt).Seconds()),
+		"rssBytes":          ms.Sys,
+		"activePluginCount": activeCount,
+		"registryRevision":  rev,
+		"totalMcpRequests":  totalReq,
+		"totalToolCalls":    totalTools,
+		"totalErrors":       totalErr,
+		"recentErrorCount":  recentErr,
+		"avgLatencyMs":      avgMs,
+		"p95LatencyMs":      p95Ms,
+	}
+}
+
 func mcpCoreTools() []map[string]any {
 	return []map[string]any{
 		{
+			"name":        "servant_whoami",
+			"description": "Return active MCP token role, read-only state, rotation slot, and server scope.",
+			"annotations": mcpReadOnlyAnnotations(),
+			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
+		},
+		{
 			"name":        "servant_server_info",
 			"description": "Return SERVANT variant metadata, runtime identifier, tier, MCP protocol revision, and capabilities.",
+			"annotations": mcpReadOnlyAnnotations(),
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
 		},
 		{
 			"name":        "servant_health_check",
 			"description": "Return live server health status, uptime seconds, active plugin count, and registry revision.",
+			"annotations": mcpReadOnlyAnnotations(),
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
 		},
 		{
 			"name":        "servant_list_plugins",
 			"description": "List installed V2.2 plugins with status, version, routes, and auto-exposed MCP tool names.",
+			"annotations": mcpReadOnlyAnnotations(),
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
 		},
 		{
 			"name":        "servant_invoke_plugin",
-			"description": "Invoke any active V2.2 plugin route through the credential-stripped dispatcher.",
+			"description": "Invoke any active V2.2 plugin route through the credential-stripped dispatcher (supports dry_run).",
+			"annotations": mcpMutatingAnnotations(),
 			"inputSchema": map[string]any{
 				"type":     "object",
 				"required": []string{"pluginId", "path"},
@@ -466,6 +854,32 @@ func mcpCoreTools() []map[string]any {
 					"path":     map[string]any{"type": "string", "description": "Route subpath starting with /."},
 					"query":    map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
 					"body":     map[string]any{"description": "Optional JSON or text body."},
+					"dry_run":  map[string]any{"type": "boolean", "description": "Validate and preview invocation without executing.", "default": false},
+				},
+				"additionalProperties": false,
+			},
+		},
+		{
+			"name":        "servant_plugin_validate",
+			"description": "Validate a candidate plugin manifest.json and preview derived 64-char MCP tool names without writing to disk.",
+			"annotations": mcpReadOnlyAnnotations(),
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"manifest"},
+				"properties": map[string]any{
+					"manifest": map[string]any{"type": "object", "description": "Candidate manifest.json object."},
+				},
+				"additionalProperties": false,
+			},
+		},
+		{
+			"name":        "servant_tail_logs",
+			"description": "Return recent sanitized MCP invocation and error log entries from the in-memory ring buffer.",
+			"annotations": mcpReadOnlyAnnotations(),
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": MaxMCPLogEntries, "default": 20},
 				},
 				"additionalProperties": false,
 			},
@@ -487,12 +901,65 @@ func mcpResources() []map[string]any {
 			"description": "Read-only sanitized projection of /app/data/registry.json.",
 			"mimeType":    "application/json",
 		},
+		{
+			"uri":         "servant://server/metrics",
+			"name":        "SERVANT Server Metrics",
+			"description": "Live runtime memory, MCP request/tool/error counters, and avg/p95 latency.",
+			"mimeType":    "application/json",
+		},
 	}
+}
+
+func (s *MCPServer) authenticate(headers map[string]string) (mcpAuthContext, *MCPResponse) {
+	primary := strings.TrimSpace(s.getMCPToken())
+	previous := strings.TrimSpace(s.getMCPTokenPrevious())
+	readonly := strings.TrimSpace(s.getMCPReadOnlyToken())
+	if primary == "" && readonly == "" {
+		resp := MCPResponse{
+			Status:  503,
+			Headers: mcpBaseHeaders(nil),
+			Body:    mcpJSONRPCError(nil, -32003, "MCP_TOKEN is not configured", "MCP_TOKEN_UNCONFIGURED"),
+		}
+		return mcpAuthContext{}, &resp
+	}
+
+	authHeader := mcpGetHeader(headers, "authorization")
+	if !strings.HasPrefix(authHeader, "Bearer ") {
+		resp := MCPResponse{
+			Status:  401,
+			Headers: mcpBaseHeaders(nil),
+			Body:    mcpJSONRPCError(nil, -32001, "Missing or invalid Bearer token", "UNAUTHORIZED"),
+		}
+		return mcpAuthContext{}, &resp
+	}
+	provided := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
+	if primary != "" && mcpConstantTimeEqual(primary, provided) {
+		return mcpAuthContext{role: "operator", readOnly: false, rotationSlot: "current"}, nil
+	}
+	if previous != "" && mcpConstantTimeEqual(previous, provided) {
+		return mcpAuthContext{role: "operator", readOnly: false, rotationSlot: "previous"}, nil
+	}
+	if readonly != "" && mcpConstantTimeEqual(readonly, provided) {
+		return mcpAuthContext{role: "readonly", readOnly: true, rotationSlot: "readonly"}, nil
+	}
+	resp := MCPResponse{
+		Status:  401,
+		Headers: mcpBaseHeaders(nil),
+		Body:    mcpJSONRPCError(nil, -32001, "Invalid Bearer token", "UNAUTHORIZED"),
+	}
+	return mcpAuthContext{}, &resp
 }
 
 // HandleRequest executes a single stateless Streamable HTTP MCP JSON-RPC 2.0 request.
 func (s *MCPServer) HandleRequest(ctx context.Context, httpMethod string, headers map[string]string, rawBody []byte) MCPResponse {
-	if strings.ToUpper(httpMethod) != "POST" {
+	start := time.Now()
+	s.mu.Lock()
+	s.totalRequests++
+	s.mu.Unlock()
+
+	upperHTTP := strings.ToUpper(httpMethod)
+	if upperHTTP != "POST" {
+		s.record("http_error", 405, start, "", upperHTTP, "", true, false)
 		return MCPResponse{
 			Status:  405,
 			Headers: mcpBaseHeaders(map[string]string{"Allow": "POST"}),
@@ -500,34 +967,15 @@ func (s *MCPServer) HandleRequest(ctx context.Context, httpMethod string, header
 		}
 	}
 
-	configuredToken := strings.TrimSpace(s.getMCPToken())
-	if configuredToken == "" {
-		return MCPResponse{
-			Status:  503,
-			Headers: mcpBaseHeaders(nil),
-			Body:    mcpJSONRPCError(nil, -32003, "MCP_TOKEN is not configured", "MCP_TOKEN_UNCONFIGURED"),
-		}
-	}
-
-	authHeader := mcpGetHeader(headers, "authorization")
-	if !strings.HasPrefix(authHeader, "Bearer ") {
-		return MCPResponse{
-			Status:  401,
-			Headers: mcpBaseHeaders(nil),
-			Body:    mcpJSONRPCError(nil, -32001, "Missing or invalid Bearer token", "UNAUTHORIZED"),
-		}
-	}
-	providedToken := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
-	if !mcpConstantTimeEqual(configuredToken, providedToken) {
-		return MCPResponse{
-			Status:  401,
-			Headers: mcpBaseHeaders(nil),
-			Body:    mcpJSONRPCError(nil, -32001, "Invalid Bearer token", "UNAUTHORIZED"),
-		}
+	auth, authErr := s.authenticate(headers)
+	if authErr != nil {
+		s.record("auth_error", authErr.Status, start, "", upperHTTP, "", true, false)
+		return *authErr
 	}
 
 	origin := mcpGetHeader(headers, "origin")
 	if !mcpOriginAllowed(origin, s.getAllowedOrigins()) {
+		s.record("origin_denied", 403, start, "", upperHTTP, auth.role, true, false)
 		return MCPResponse{
 			Status:  403,
 			Headers: mcpBaseHeaders(nil),
@@ -536,6 +984,7 @@ func (s *MCPServer) HandleRequest(ctx context.Context, httpMethod string, header
 	}
 
 	if len(rawBody) > MaxMCPBodyBytes {
+		s.record("payload_too_large", 413, start, "", "", auth.role, true, false)
 		return MCPResponse{
 			Status:  413,
 			Headers: mcpBaseHeaders(nil),
@@ -545,6 +994,7 @@ func (s *MCPServer) HandleRequest(ctx context.Context, httpMethod string, header
 
 	trimmed := bytes.TrimSpace(rawBody)
 	if len(trimmed) == 0 {
+		s.record("parse_error", 400, start, "", "", auth.role, true, false)
 		return MCPResponse{
 			Status:  400,
 			Headers: mcpBaseHeaders(nil),
@@ -554,6 +1004,7 @@ func (s *MCPServer) HandleRequest(ctx context.Context, httpMethod string, header
 
 	var decoded any
 	if err := json.Unmarshal(trimmed, &decoded); err != nil {
+		s.record("parse_error", 400, start, "", "", auth.role, true, false)
 		return MCPResponse{
 			Status:  400,
 			Headers: mcpBaseHeaders(nil),
@@ -563,6 +1014,7 @@ func (s *MCPServer) HandleRequest(ctx context.Context, httpMethod string, header
 
 	msg, ok := decoded.(map[string]any)
 	if !ok {
+		s.record("invalid_request", 400, start, "", "", auth.role, true, false)
 		return MCPResponse{
 			Status:  400,
 			Headers: mcpBaseHeaders(nil),
@@ -578,6 +1030,7 @@ func (s *MCPServer) HandleRequest(ctx context.Context, httpMethod string, header
 	rpcMethodRaw, _ := msg["method"].(string)
 	rpcMethod := strings.TrimSpace(rpcMethodRaw)
 	if jsonrpcVer != "2.0" || rpcMethod == "" {
+		s.record("invalid_request", 400, start, "", "", auth.role, true, false)
 		return MCPResponse{
 			Status:  400,
 			Headers: mcpBaseHeaders(nil),
@@ -589,6 +1042,7 @@ func (s *MCPServer) HandleRequest(ctx context.Context, httpMethod string, header
 	if rawParams, exists := msg["params"]; exists && rawParams != nil {
 		pMap, ok := rawParams.(map[string]any)
 		if !ok {
+			s.record("invalid_params", 200, start, "", rpcMethod, auth.role, true, false)
 			return MCPResponse{
 				Status:  200,
 				Headers: mcpBaseHeaders(nil),
@@ -600,6 +1054,7 @@ func (s *MCPServer) HandleRequest(ctx context.Context, httpMethod string, header
 
 	mirroredMethod := strings.TrimSpace(mcpGetHeader(headers, "mcp-method"))
 	if mirroredMethod != "" && mirroredMethod != rpcMethod {
+		s.record("header_mismatch", 200, start, "", rpcMethod, auth.role, true, false)
 		return MCPResponse{
 			Status:  200,
 			Headers: mcpBaseHeaders(nil),
@@ -611,6 +1066,7 @@ func (s *MCPServer) HandleRequest(ctx context.Context, httpMethod string, header
 	if mirroredName != "" {
 		if rpcMethod == "tools/call" {
 			if name, ok := params["name"].(string); ok && name != "" && mirroredName != name {
+				s.record("header_mismatch", 200, start, name, rpcMethod, auth.role, true, false)
 				return MCPResponse{
 					Status:  200,
 					Headers: mcpBaseHeaders(nil),
@@ -619,6 +1075,7 @@ func (s *MCPServer) HandleRequest(ctx context.Context, httpMethod string, header
 			}
 		} else if rpcMethod == "resources/read" {
 			if uri, ok := params["uri"].(string); ok && uri != "" && mirroredName != uri {
+				s.record("header_mismatch", 200, start, "", rpcMethod, auth.role, true, false)
 				return MCPResponse{
 					Status:  200,
 					Headers: mcpBaseHeaders(nil),
@@ -630,12 +1087,14 @@ func (s *MCPServer) HandleRequest(ctx context.Context, httpMethod string, header
 
 	if strings.HasPrefix(rpcMethod, "notifications/") {
 		if !hasID {
+			s.record("notification", 202, start, "", rpcMethod, auth.role, false, false)
 			return MCPResponse{
 				Status:  202,
 				Headers: mcpBaseHeaders(nil),
 				Body:    nil,
 			}
 		}
+		s.record("notification", 200, start, "", rpcMethod, auth.role, false, false)
 		return MCPResponse{
 			Status:  200,
 			Headers: mcpBaseHeaders(nil),
@@ -645,6 +1104,7 @@ func (s *MCPServer) HandleRequest(ctx context.Context, httpMethod string, header
 
 	switch rpcMethod {
 	case "initialize":
+		s.record("initialize", 200, start, "", rpcMethod, auth.role, false, false)
 		return MCPResponse{
 			Status:  200,
 			Headers: mcpBaseHeaders(nil),
@@ -662,6 +1122,7 @@ func (s *MCPServer) HandleRequest(ctx context.Context, httpMethod string, header
 		}
 
 	case "ping":
+		s.record("ping", 200, start, "", rpcMethod, auth.role, false, false)
 		return MCPResponse{
 			Status:  200,
 			Headers: mcpBaseHeaders(nil),
@@ -674,6 +1135,7 @@ func (s *MCPServer) HandleRequest(ctx context.Context, httpMethod string, header
 		for _, entry := range mcpBuildDynamicTools(plugins) {
 			tools = append(tools, entry.tool)
 		}
+		s.record("tools_list", 200, start, "", rpcMethod, auth.role, false, false)
 		return MCPResponse{
 			Status:  200,
 			Headers: mcpBaseHeaders(nil),
@@ -681,6 +1143,7 @@ func (s *MCPServer) HandleRequest(ctx context.Context, httpMethod string, header
 		}
 
 	case "resources/list":
+		s.record("resources_list", 200, start, "", rpcMethod, auth.role, false, false)
 		return MCPResponse{
 			Status:  200,
 			Headers: mcpBaseHeaders(nil),
@@ -692,6 +1155,7 @@ func (s *MCPServer) HandleRequest(ctx context.Context, httpMethod string, header
 		switch uri {
 		case "servant://server/info":
 			encoded, _ := json.Marshal(s.buildServerInfo())
+			s.record("resource_read", 200, start, "", uri, auth.role, false, false)
 			return MCPResponse{
 				Status:  200,
 				Headers: mcpBaseHeaders(nil),
@@ -703,6 +1167,19 @@ func (s *MCPServer) HandleRequest(ctx context.Context, httpMethod string, header
 			}
 		case "servant://plugins/registry":
 			encoded, _ := json.Marshal(s.sanitizePluginList())
+			s.record("resource_read", 200, start, "", uri, auth.role, false, false)
+			return MCPResponse{
+				Status:  200,
+				Headers: mcpBaseHeaders(nil),
+				Body: mcpJSONRPCResult(reqID, map[string]any{
+					"contents": []map[string]any{
+						{"uri": uri, "mimeType": "application/json", "text": string(encoded)},
+					},
+				}),
+			}
+		case "servant://server/metrics":
+			encoded, _ := json.Marshal(s.buildMetricsInfo())
+			s.record("resource_read", 200, start, "", uri, auth.role, false, false)
 			return MCPResponse{
 				Status:  200,
 				Headers: mcpBaseHeaders(nil),
@@ -713,6 +1190,7 @@ func (s *MCPServer) HandleRequest(ctx context.Context, httpMethod string, header
 				}),
 			}
 		default:
+			s.record("resource_not_found", 200, start, "", uri, auth.role, true, false)
 			return MCPResponse{
 				Status:  200,
 				Headers: mcpBaseHeaders(nil),
@@ -726,6 +1204,7 @@ func (s *MCPServer) HandleRequest(ctx context.Context, httpMethod string, header
 		if rawArgs, exists := params["arguments"]; exists && rawArgs != nil {
 			aMap, ok := rawArgs.(map[string]any)
 			if !ok {
+				s.record("invalid_params", 200, start, toolName, "", auth.role, true, true)
 				return MCPResponse{
 					Status:  200,
 					Headers: mcpBaseHeaders(nil),
@@ -735,6 +1214,7 @@ func (s *MCPServer) HandleRequest(ctx context.Context, httpMethod string, header
 			args = aMap
 		}
 		if toolName == "" {
+			s.record("invalid_params", 200, start, "", "", auth.role, true, true)
 			return MCPResponse{
 				Status:  200,
 				Headers: mcpBaseHeaders(nil),
@@ -743,12 +1223,51 @@ func (s *MCPServer) HandleRequest(ctx context.Context, httpMethod string, header
 		}
 
 		switch toolName {
+		case "servant_whoami":
+			s.record("tool_call", 200, start, toolName, "", auth.role, false, true)
+			return MCPResponse{Status: 200, Headers: mcpBaseHeaders(nil), Body: mcpJSONRPCResult(reqID, mcpToolResult(s.buildWhoAmI(auth), false))}
 		case "servant_server_info":
+			s.record("tool_call", 200, start, toolName, "", auth.role, false, true)
 			return MCPResponse{Status: 200, Headers: mcpBaseHeaders(nil), Body: mcpJSONRPCResult(reqID, mcpToolResult(s.buildServerInfo(), false))}
 		case "servant_health_check":
+			s.record("tool_call", 200, start, toolName, "", auth.role, false, true)
 			return MCPResponse{Status: 200, Headers: mcpBaseHeaders(nil), Body: mcpJSONRPCResult(reqID, mcpToolResult(s.buildHealthInfo(), false))}
 		case "servant_list_plugins":
+			s.record("tool_call", 200, start, toolName, "", auth.role, false, true)
 			return MCPResponse{Status: 200, Headers: mcpBaseHeaders(nil), Body: mcpJSONRPCResult(reqID, mcpToolResult(s.sanitizePluginList(), false))}
+		case "servant_plugin_validate":
+			res := mcpValidateCandidateManifest(args["manifest"], s.runtime)
+			s.record("tool_call", 200, start, toolName, "", auth.role, false, true)
+			return MCPResponse{Status: 200, Headers: mcpBaseHeaders(nil), Body: mcpJSONRPCResult(reqID, mcpToolResult(res, false))}
+		case "servant_tail_logs":
+			limit := 20
+			if rawLim, ok := args["limit"].(float64); ok {
+				limit = int(rawLim)
+			}
+			if limit < 1 {
+				limit = 1
+			}
+			if limit > MaxMCPLogEntries {
+				limit = MaxMCPLogEntries
+			}
+			s.mu.Lock()
+			totalBuf := len(s.logBuffer)
+			offset := 0
+			if totalBuf > limit {
+				offset = totalBuf - limit
+			}
+			entries := make([]mcpLogEntry, totalBuf-offset)
+			copy(entries, s.logBuffer[offset:])
+			s.mu.Unlock()
+			s.record("tool_call", 200, start, toolName, "", auth.role, false, true)
+			return MCPResponse{
+				Status:  200,
+				Headers: mcpBaseHeaders(nil),
+				Body: mcpJSONRPCResult(reqID, mcpToolResult(map[string]any{
+					"entries":       entries,
+					"totalBuffered": totalBuf,
+				}, false)),
+			}
 		case "servant_invoke_plugin":
 			pluginID, _ := args["pluginId"].(string)
 			pluginID = strings.TrimSpace(pluginID)
@@ -760,13 +1279,54 @@ func (s *MCPServer) HandleRequest(ctx context.Context, httpMethod string, header
 			}
 			invokeMethod = strings.ToUpper(invokeMethod)
 			if pluginID == "" || !strings.HasPrefix(rawPath, "/") || strings.Contains(rawPath, "..") || !mcpAllowedMethodMp[invokeMethod] {
+				s.record("invalid_params", 200, start, toolName, invokeMethod, auth.role, true, true)
 				return MCPResponse{
 					Status:  200,
 					Headers: mcpBaseHeaders(nil),
 					Body:    mcpJSONRPCError(reqID, -32602, "Invalid pluginId, method, or path for servant_invoke_plugin", "INVALID_PARAMS"),
 				}
 			}
-			return s.dispatchMCPTool(ctx, reqID, pluginID, invokeMethod, rawPath, mcpNormalizeQuery(args["query"]), mcpSanitizeHeaders(headers), args["body"])
+			if auth.readOnly && !mcpReadOnlyMethods[invokeMethod] {
+				s.record("readonly_denied", 403, start, toolName, invokeMethod, auth.role, true, true)
+				return MCPResponse{
+					Status:  200,
+					Headers: mcpBaseHeaders(nil),
+					Body:    mcpJSONRPCError(reqID, -32004, "Read-only MCP token cannot invoke mutating methods", "READ_ONLY_TOKEN"),
+				}
+			}
+			query := mcpNormalizeQuery(args["query"])
+			if dryRun, ok := args["dry_run"].(bool); ok && dryRun {
+				_, plugins := s.snapshotPlugins()
+				found := false
+				for _, p := range plugins {
+					if p.ID == pluginID && p.Status == "active" {
+						found = true
+						break
+					}
+				}
+				recStatus := 200
+				if !found {
+					recStatus = 404
+				}
+				s.record("tool_dry_run", recStatus, start, toolName, invokeMethod, auth.role, false, true)
+				return MCPResponse{
+					Status:  200,
+					Headers: mcpBaseHeaders(nil),
+					Body: mcpJSONRPCResult(reqID, mcpToolResult(map[string]any{
+						"dryRun":       true,
+						"pluginActive": found,
+						"wouldInvoke": map[string]any{
+							"pluginId": pluginID,
+							"method":   invokeMethod,
+							"path":     rawPath,
+							"query":    query,
+						},
+						"role":     auth.role,
+						"readOnly": auth.readOnly,
+					}, !found)),
+				}
+			}
+			return s.dispatchMCPTool(ctx, reqID, toolName, auth.role, start, pluginID, invokeMethod, rawPath, query, mcpSanitizeHeaders(headers), args["body"])
 		}
 
 		_, plugins := s.snapshotPlugins()
@@ -781,24 +1341,59 @@ func (s *MCPServer) HandleRequest(ctx context.Context, httpMethod string, header
 					dispatchMethod = strings.ToUpper(override)
 				}
 				if !mcpAllowedMethodMp[dispatchMethod] {
+					s.record("invalid_params", 200, start, toolName, dispatchMethod, auth.role, true, true)
 					return MCPResponse{
 						Status:  200,
 						Headers: mcpBaseHeaders(nil),
 						Body:    mcpJSONRPCError(reqID, -32602, fmt.Sprintf("Invalid HTTP method: %s", dispatchMethod), "INVALID_PARAMS"),
 					}
 				}
+				effectiveRO := entry.readOnly
+				if entry.routeMethod == "ALL" {
+					effectiveRO = mcpReadOnlyMethods[dispatchMethod]
+				}
+				if auth.readOnly && !effectiveRO {
+					s.record("readonly_denied", 403, start, toolName, dispatchMethod, auth.role, true, true)
+					return MCPResponse{
+						Status:  200,
+						Headers: mcpBaseHeaders(nil),
+						Body:    mcpJSONRPCError(reqID, -32004, "Read-only MCP token cannot invoke mutating plugin tools", "READ_ONLY_TOKEN"),
+					}
+				}
 				targetPath := mcpMaterializePath(entry.routePath, args["pathParams"])
 				if strings.Contains(targetPath, "..") {
+					s.record("invalid_params", 200, start, toolName, dispatchMethod, auth.role, true, true)
 					return MCPResponse{
 						Status:  200,
 						Headers: mcpBaseHeaders(nil),
 						Body:    mcpJSONRPCError(reqID, -32602, "Invalid route path parameters", "INVALID_PARAMS"),
 					}
 				}
-				return s.dispatchMCPTool(ctx, reqID, entry.pluginID, dispatchMethod, targetPath, mcpNormalizeQuery(args["query"]), mcpSanitizeHeaders(headers), args["body"])
+				query := mcpNormalizeQuery(args["query"])
+				if dryRun, ok := args["dry_run"].(bool); ok && dryRun {
+					s.record("tool_dry_run", 200, start, toolName, dispatchMethod, auth.role, false, true)
+					return MCPResponse{
+						Status:  200,
+						Headers: mcpBaseHeaders(nil),
+						Body: mcpJSONRPCResult(reqID, mcpToolResult(map[string]any{
+							"dryRun":       true,
+							"pluginActive": true,
+							"wouldInvoke": map[string]any{
+								"pluginId": entry.pluginID,
+								"method":   dispatchMethod,
+								"path":     targetPath,
+								"query":    query,
+							},
+							"role":     auth.role,
+							"readOnly": auth.readOnly,
+						}, false)),
+					}
+				}
+				return s.dispatchMCPTool(ctx, reqID, toolName, auth.role, start, entry.pluginID, dispatchMethod, targetPath, query, mcpSanitizeHeaders(headers), args["body"])
 			}
 		}
 
+		s.record("tool_not_found", 200, start, toolName, "", auth.role, true, true)
 		return MCPResponse{
 			Status:  200,
 			Headers: mcpBaseHeaders(nil),
@@ -806,6 +1401,7 @@ func (s *MCPServer) HandleRequest(ctx context.Context, httpMethod string, header
 		}
 
 	default:
+		s.record("method_not_found", 200, start, "", rpcMethod, auth.role, true, false)
 		return MCPResponse{
 			Status:  200,
 			Headers: mcpBaseHeaders(nil),
@@ -817,6 +1413,9 @@ func (s *MCPServer) HandleRequest(ctx context.Context, httpMethod string, header
 func (s *MCPServer) dispatchMCPTool(
 	ctx context.Context,
 	reqID any,
+	toolName string,
+	role string,
+	start time.Time,
 	pluginID string,
 	method string,
 	path string,
@@ -832,6 +1431,7 @@ func (s *MCPServer) dispatchMCPTool(
 		Body:    body,
 	})
 	if err != nil {
+		s.record("tool_error", 500, start, toolName, method, role, true, true)
 		var pErr *PluginHTTPError
 		if errors.As(err, &pErr) {
 			return MCPResponse{Status: 200, Headers: mcpBaseHeaders(nil), Body: mcpJSONRPCResult(reqID, mcpToolResult(pErr.ToEnvelope(), true))}
@@ -842,9 +1442,15 @@ func (s *MCPServer) dispatchMCPTool(
 			Body:    mcpJSONRPCResult(reqID, mcpToolResult(map[string]any{"error": true, "code": "PLUGIN_LOAD_FAILED", "message": "Plugin invocation failed"}, true)),
 		}
 	}
+	isErr := res.Status >= 400
+	ev := "tool_call"
+	if isErr {
+		ev = "tool_error"
+	}
+	s.record(ev, res.Status, start, toolName, method, role, isErr, true)
 	return MCPResponse{
 		Status:  200,
 		Headers: mcpBaseHeaders(nil),
-		Body:    mcpJSONRPCResult(reqID, mcpToolResult(res, res.Status >= 400)),
+		Body:    mcpJSONRPCResult(reqID, mcpToolResult(res, isErr)),
 	}
 }

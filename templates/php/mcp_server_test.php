@@ -110,7 +110,7 @@ try {
     assertSameValue(202, $res['status'], 'notification returns 202');
     assertSameValue('', $res['body'], 'notification empty body');
 
-    // 7. tools/list exposes 4 core tools
+    // 7. tools/list exposes all 7 core tools with annotations
     $res = $server->handle([
         'method' => 'POST',
         'uri' => '/mcp',
@@ -119,10 +119,34 @@ try {
     ]);
     assertSameValue(200, $res['status'], 'tools/list returns 200');
     $body = json_decode($res['body'], true);
-    $names = array_column($body['result']['tools'] ?? [], 'name');
-    foreach (['servant_server_info', 'servant_health_check', 'servant_list_plugins', 'servant_invoke_plugin'] as $expectedTool) {
+    $tools = $body['result']['tools'] ?? [];
+    $names = array_column($tools, 'name');
+    foreach ([
+        'servant_whoami',
+        'servant_server_info',
+        'servant_health_check',
+        'servant_list_plugins',
+        'servant_invoke_plugin',
+        'servant_plugin_validate',
+        'servant_tail_logs',
+    ] as $expectedTool) {
         assertSameValue(true, in_array($expectedTool, $names, true), 'contains tool ' . $expectedTool);
     }
+    foreach ($tools as $tool) {
+        assertSameValue(true, isset($tool['annotations']['readOnlyHint']), 'tool has annotations');
+    }
+
+    // 7b. resources/read servant://server/metrics
+    $res = $server->handle([
+        'method' => 'POST',
+        'uri' => '/mcp',
+        'headers' => ['authorization' => 'Bearer ' . $token],
+        'rawBody' => json_encode(['jsonrpc' => '2.0', 'id' => 'm', 'method' => 'resources/read', 'params' => ['uri' => 'servant://server/metrics']]),
+    ]);
+    assertSameValue(200, $res['status'], 'metrics resource returns 200');
+    $metricsBody = json_decode($res['body'], true);
+    $metrics = json_decode($metricsBody['result']['contents'][0]['text'] ?? '{}', true);
+    assertSameValue('2.5.0', $metrics['mcpVersion'] ?? null, 'metrics mcpVersion is 2.5.0');
 
     // 8. Admin mutation denied with -32601
     $res = $server->handle([
@@ -133,6 +157,35 @@ try {
     ]);
     $body = json_decode($res['body'], true);
     assertSameValue(-32601, $body['error']['code'] ?? null, 'admin mutation denied with -32601');
+
+    // 9. Rotation previous token & read-only token enforcement
+    $scoped = new McpServer(
+        $pluginManager,
+        'php-8.6',
+        'stdlib',
+        static fn (): ?string => 'php-cur-token',
+        static fn (): ?string => '',
+        static fn (): ?string => 'php-prev-token',
+        static fn (): ?string => 'php-ro-token'
+    );
+    $res = $scoped->handle([
+        'method' => 'POST',
+        'uri' => '/mcp',
+        'headers' => ['authorization' => 'Bearer php-prev-token'],
+        'rawBody' => json_encode(['jsonrpc' => '2.0', 'id' => 'w1', 'method' => 'tools/call', 'params' => ['name' => 'servant_whoami', 'arguments' => (object) []]]),
+    ]);
+    $who = json_decode($res['body'], true)['result']['structuredContent'] ?? [];
+    assertSameValue('previous', $who['rotationSlot'] ?? null, 'previous token rotationSlot');
+
+    $res = $scoped->handle([
+        'method' => 'POST',
+        'uri' => '/mcp',
+        'headers' => ['authorization' => 'Bearer php-ro-token'],
+        'rawBody' => json_encode(['jsonrpc' => '2.0', 'id' => 'ro1', 'method' => 'tools/call', 'params' => ['name' => 'servant_invoke_plugin', 'arguments' => ['pluginId' => 'demo', 'method' => 'POST', 'path' => '/write']]]),
+    ]);
+    $roErr = json_decode($res['body'], true)['error'] ?? [];
+    assertSameValue(-32004, $roErr['code'] ?? null, 'readonly token blocks POST with -32004');
+    assertSameValue('READ_ONLY_TOKEN', $roErr['data']['code'] ?? null, 'readonly token error code');
 
     echo "PASS: php mcp_server_test.php\n";
 } finally {

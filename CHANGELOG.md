@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.5.0] - 2026-12-29
+
+### Added
+- **SERVANT V2.5 MCP Upgrade Across All 9 Templates** (`mcpVersion: "2.5.0"`, protocol revision `2026-07-28`, zero extra dependencies, `CGO_ENABLED=0` Go builds, stateless `application/json`):
+  - **Tool Annotations**: Added `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) on every core and auto-exposed plugin tool.
+  - **Scoped & Rotating Tokens**: Added optional `MCP_TOKEN_PREVIOUS` (zero-downtime operator key rotation) and `MCP_READONLY_TOKEN` (blocks mutating methods with JSON-RPC `-32004` / `READ_ONLY_TOKEN`), plus `servant_whoami`. Fail-closed `503 MCP_TOKEN_UNCONFIGURED` triggers when both `MCP_TOKEN` and `MCP_READONLY_TOKEN` are unset.
+  - **Richer `manifest.json` Route Metadata**: Extended `docs/plugin-contract/manifest.schema.json` and all 9 manifest validators with optional per-route `description`, `readOnly`, `inputSchema`, and `outputSchema` surfaced on auto-exposed `plugin_<id>_<routeSlug>` tools.
+  - **Live Metrics & Sanitized Ring Buffer**: Added `servant://server/metrics` resource (uptime, RSS bytes, active plugins, registry revision, request/tool/error counters, avg/p95 latency) and `servant_tail_logs` tool (max 50 sanitized entries; never stores auth headers, tokens, or payloads).
+  - **Pre-Flight Validation & Dry-Run Mode**: Added `servant_plugin_validate` (zero disk writes) and optional `dry_run: true` on `servant_invoke_plugin` and auto-exposed plugin tools.
+  - Updated `docs/MCP_V2.5_PLAN.md`, `docs/MCP_ECOSYSTEM.md`, `docs/mcp-contract/mcp-fixtures.json`, `.env.example`, all 3 Coolify Compose files, and `scripts/test-mcp.sh`.
+
 ## [2.2.2] - 2026-12-14
 
 ### Fixed & Hardened

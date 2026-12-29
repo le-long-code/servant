@@ -164,7 +164,7 @@ export function validateManifest(input) {
         return;
       }
       const routeKeys = Object.keys(route);
-      if (routeKeys.some((k) => k !== 'method' && k !== 'path')) {
+      if (routeKeys.some((k) => !['method', 'path', 'description', 'readOnly', 'inputSchema', 'outputSchema'].includes(k))) {
         errors.push(`routes[${idx}] has unexpected property`);
       }
       if (typeof route.method !== 'string' || !ALLOWED_METHODS.has(route.method)) {
@@ -172,6 +172,18 @@ export function validateManifest(input) {
       }
       if (typeof route.path !== 'string' || !ROUTE_PATH_RE.test(route.path)) {
         errors.push(`routes[${idx}].path must start with / without ..`);
+      }
+      if (route.description !== undefined && (typeof route.description !== 'string' || route.description.length > 240)) {
+        errors.push(`routes[${idx}].description must be a string <= 240 chars`);
+      }
+      if (route.readOnly !== undefined && typeof route.readOnly !== 'boolean') {
+        errors.push(`routes[${idx}].readOnly must be a boolean`);
+      }
+      if (route.inputSchema !== undefined && (!route.inputSchema || typeof route.inputSchema !== 'object' || Array.isArray(route.inputSchema))) {
+        errors.push(`routes[${idx}].inputSchema must be an object`);
+      }
+      if (route.outputSchema !== undefined && (!route.outputSchema || typeof route.outputSchema !== 'object' || Array.isArray(route.outputSchema))) {
+        errors.push(`routes[${idx}].outputSchema must be an object`);
       }
     });
   }

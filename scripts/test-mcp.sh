@@ -12,14 +12,14 @@ set -euo pipefail
 #   7. POST /mcp initialize with allowed Origin -> 200 + MCP-Protocol-Version: 2026-07-28
 #   8. POST /mcp notifications/initialized -> 202 empty body
 #   9. POST /mcp ping -> 200
-#  10. POST /mcp tools/list -> 200 (4 core tools)
-#  11. POST /mcp tools/call servant_server_info -> 200
-#  12. POST /mcp resources/list -> 200 (2 core resources)
-#  13. POST /mcp resources/read servant://server/info -> 200
+#  10. POST /mcp tools/list -> 200 (7 core tools with annotations)
+#  11. POST /mcp tools/call servant_server_info, servant_whoami, servant_plugin_validate, servant_tail_logs -> 200
+#  12. POST /mcp resources/list -> 200 (3 core resources incl. servant://server/metrics)
+#  13. POST /mcp resources/read servant://server/info & servant://server/metrics -> 200
 #  14. POST /mcp admin/plugins/upload -> -32601
 #  15. Upload + activate runtime fixture plugin via /admin/plugins/*, verify
-#      auto-exposed plugin_audit_webhook_status appears & invokes over MCP, then
-#      deactivate + uninstall and verify tool is removed.
+#      auto-exposed plugin_audit_webhook_status appears, supports dry_run: true,
+#      invokes over MCP, then deactivate + uninstall and verify tool is removed.
 #  16. POST /mcp >1 MiB payload -> 413 JSON (PAYLOAD_TOO_LARGE)
 #
 # Usage:
@@ -355,28 +355,46 @@ run_mcp_smoke() {
   assert_status "${variant} ping" "200" "${code}" "${resp}" || return 1
   assert_body_regex "${variant} ping result" '"result"' "${resp}" || return 1
 
-  # 10. tools/list -> 4 core tools
+  # 10. tools/list -> 7 core tools with annotations
   code=$(http_call POST "${base_url}/mcp" "${mcp_bearer}" "application/json" "" '{"jsonrpc":"2.0","id":3,"method":"tools/list"}' "${resp}" "${hdr}")
   assert_status "${variant} tools/list" "200" "${code}" "${resp}" || return 1
-  for tool_name in servant_server_info servant_health_check servant_list_plugins servant_invoke_plugin; do
+  for tool_name in servant_whoami servant_server_info servant_health_check servant_list_plugins servant_invoke_plugin servant_plugin_validate servant_tail_logs; do
     assert_body_regex "${variant} tools/list contains ${tool_name}" "\"${tool_name}\"" "${resp}" || return 1
   done
+  assert_body_regex "${variant} tools/list includes annotations" '"readOnlyHint"' "${resp}" || return 1
 
-  # 11. tools/call servant_server_info -> 200
+  # 11. tools/call servant_server_info, servant_whoami, servant_plugin_validate, servant_tail_logs -> 200
   code=$(http_call POST "${base_url}/mcp" "${mcp_bearer}" "application/json" "" '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"servant_server_info","arguments":{}}}' "${resp}" "${hdr}")
   assert_status "${variant} tools/call servant_server_info" "200" "${code}" "${resp}" || return 1
   assert_body_regex "${variant} servant_server_info protocol" "\"${PROTOCOL_VERSION}\"" "${resp}" || return 1
 
-  # 12. resources/list -> 2 core resources
+  code=$(http_call POST "${base_url}/mcp" "${mcp_bearer}" "application/json" "" '{"jsonrpc":"2.0","id":"w","method":"tools/call","params":{"name":"servant_whoami","arguments":{}}}' "${resp}" "${hdr}")
+  assert_status "${variant} tools/call servant_whoami" "200" "${code}" "${resp}" || return 1
+  assert_body_regex "${variant} servant_whoami role" '"operator"' "${resp}" || return 1
+
+  code=$(http_call POST "${base_url}/mcp" "${mcp_bearer}" "application/json" "" '{"jsonrpc":"2.0","id":"v","method":"tools/call","params":{"name":"servant_plugin_validate","arguments":{"manifest":{"id":"bad id"}}}}' "${resp}" "${hdr}")
+  assert_status "${variant} tools/call servant_plugin_validate" "200" "${code}" "${resp}" || return 1
+  assert_body_regex "${variant} servant_plugin_validate valid flag" '"valid"[[:space:]]*:[[:space:]]*false|\\"valid\\"[[:space:]]*:[[:space:]]*false' "${resp}" || return 1
+
+  code=$(http_call POST "${base_url}/mcp" "${mcp_bearer}" "application/json" "" '{"jsonrpc":"2.0","id":"l","method":"tools/call","params":{"name":"servant_tail_logs","arguments":{"limit":5}}}' "${resp}" "${hdr}")
+  assert_status "${variant} tools/call servant_tail_logs" "200" "${code}" "${resp}" || return 1
+  assert_body_regex "${variant} servant_tail_logs entries" '"entries"' "${resp}" || return 1
+
+  # 12. resources/list -> 3 core resources
   code=$(http_call POST "${base_url}/mcp" "${mcp_bearer}" "application/json" "" '{"jsonrpc":"2.0","id":5,"method":"resources/list"}' "${resp}" "${hdr}")
   assert_status "${variant} resources/list" "200" "${code}" "${resp}" || return 1
   assert_body_regex "${variant} resources/list info" '"servant://server/info"' "${resp}" || return 1
   assert_body_regex "${variant} resources/list registry" '"servant://plugins/registry"' "${resp}" || return 1
+  assert_body_regex "${variant} resources/list metrics" '"servant://server/metrics"' "${resp}" || return 1
 
-  # 13. resources/read servant://server/info -> 200
+  # 13. resources/read servant://server/info & servant://server/metrics -> 200
   code=$(http_call POST "${base_url}/mcp" "${mcp_bearer}" "application/json" "" '{"jsonrpc":"2.0","id":6,"method":"resources/read","params":{"uri":"servant://server/info"}}' "${resp}" "${hdr}")
-  assert_status "${variant} resources/read" "200" "${code}" "${resp}" || return 1
-  assert_body_regex "${variant} resources/read contents" '"contents"' "${resp}" || return 1
+  assert_status "${variant} resources/read info" "200" "${code}" "${resp}" || return 1
+  assert_body_regex "${variant} resources/read info contents" '"contents"' "${resp}" || return 1
+
+  code=$(http_call POST "${base_url}/mcp" "${mcp_bearer}" "application/json" "" '{"jsonrpc":"2.0","id":"m","method":"resources/read","params":{"uri":"servant://server/metrics"}}' "${resp}" "${hdr}")
+  assert_status "${variant} resources/read metrics" "200" "${code}" "${resp}" || return 1
+  assert_body_regex "${variant} resources/read metrics rssBytes" 'rssBytes' "${resp}" || return 1
 
   # 14. Admin mutations over MCP denied with -32601
   code=$(http_call POST "${base_url}/mcp" "${mcp_bearer}" "application/json" "" '{"jsonrpc":"2.0","id":7,"method":"admin/plugins/upload"}' "${resp}" "${hdr}")
@@ -392,6 +410,10 @@ run_mcp_smoke() {
   code=$(http_call POST "${base_url}/mcp" "${mcp_bearer}" "application/json" "" '{"jsonrpc":"2.0","id":8,"method":"tools/list"}' "${resp}" "${hdr}")
   assert_status "${variant} tools/list with active plugin" "200" "${code}" "${resp}" || return 1
   assert_body_regex "${variant} auto-exposed plugin tool" '"plugin_audit_webhook_status"' "${resp}" || return 1
+
+  code=$(http_call POST "${base_url}/mcp" "${mcp_bearer}" "application/json" "" '{"jsonrpc":"2.0","id":"d","method":"tools/call","params":{"name":"plugin_audit_webhook_status","arguments":{"dry_run":true}}}' "${resp}" "${hdr}")
+  assert_status "${variant} dry_run auto-exposed plugin tool" "200" "${code}" "${resp}" || return 1
+  assert_body_regex "${variant} plugin tool dryRun" '"dryRun"[[:space:]]*:[[:space:]]*true|\\"dryRun\\"[[:space:]]*:[[:space:]]*true' "${resp}" || return 1
 
   code=$(http_call POST "${base_url}/mcp" "${mcp_bearer}" "application/json" "" '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"plugin_audit_webhook_status","arguments":{}}}' "${resp}" "${hdr}")
   assert_status "${variant} invoke auto-exposed plugin tool" "200" "${code}" "${resp}" || return 1

@@ -52,6 +52,19 @@ func TestGoFiberMCPServerSecurityAndCoreTools(t *testing.T) {
 		t.Fatalf("empty initialize response")
 	}
 
+	// tools/list includes 7 core tools
+	res = srv.HandleRequest(context.Background(), "POST", map[string]string{
+		"authorization": "Bearer " + token,
+	}, []byte(`{"jsonrpc":"2.0","id":"tl","method":"tools/list"}`))
+	if res.Status != 200 {
+		t.Fatalf("expected 200 tools/list, got %d", res.Status)
+	}
+	resObj, _ := res.Body["result"].(map[string]any)
+	toolsSlice, _ := resObj["tools"].([]map[string]any)
+	if len(toolsSlice) != 7 {
+		t.Fatalf("expected 7 core tools, got %d", len(toolsSlice))
+	}
+
 	// Admin mutation denied (-32601)
 	res = srv.HandleRequest(context.Background(), "POST", map[string]string{
 		"authorization": "Bearer " + token,

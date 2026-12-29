@@ -249,7 +249,7 @@ def validate_manifest(data: Any) -> dict[str, Any]:
             if not isinstance(route, dict):
                 errors.append(f"routes[{idx}] must be an object")
                 continue
-            if any(k not in ("method", "path") for k in route.keys()):
+            if any(k not in ("method", "path", "description", "readOnly", "inputSchema", "outputSchema") for k in route.keys()):
                 errors.append(f"routes[{idx}] has unexpected property")
             route_method = route.get("method")
             if not isinstance(route_method, str) or route_method not in ALLOWED_METHODS:
@@ -257,6 +257,18 @@ def validate_manifest(data: Any) -> dict[str, Any]:
             route_path = route.get("path")
             if not isinstance(route_path, str) or not ROUTE_PATH_RE.match(route_path):
                 errors.append(f"routes[{idx}].path must start with / without ..")
+            route_desc = route.get("description")
+            if route_desc is not None and (not isinstance(route_desc, str) or len(route_desc) > 240):
+                errors.append(f"routes[{idx}].description must be a string <= 240 chars")
+            route_ro = route.get("readOnly")
+            if route_ro is not None and not isinstance(route_ro, bool):
+                errors.append(f"routes[{idx}].readOnly must be a boolean")
+            route_in = route.get("inputSchema")
+            if route_in is not None and not isinstance(route_in, dict):
+                errors.append(f"routes[{idx}].inputSchema must be an object")
+            route_out = route.get("outputSchema")
+            if route_out is not None and not isinstance(route_out, dict):
+                errors.append(f"routes[{idx}].outputSchema must be an object")
 
     permissions = data.get("permissions")
     if permissions is not None:

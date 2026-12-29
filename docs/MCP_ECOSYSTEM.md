@@ -1,14 +1,18 @@
-# SERVANT MCP Ecosystem (V2.4 / Sprint 8)
+# SERVANT MCP Ecosystem (V2.5)
 
-Every SERVANT server template (all 4 stdlib servers and all 5 production servers) exposes a stateless **Streamable HTTP** Model Context Protocol endpoint at `POST /mcp` targeting protocol revision **`2026-07-28`**.
+Every SERVANT server template (all 4 stdlib servers and all 5 production servers) exposes a stateless **Streamable HTTP** Model Context Protocol endpoint at `POST /mcp` targeting protocol revision **`2026-07-28`** and MCP server version **`2.5.0`**.
 
 ## Design Principles
 
-- **Stateless JSON-RPC 2.0**: No `Mcp-Session-Id`, no sticky sessions, and no persistent SSE worker slots. Clients declare `Accept: application/json, text/event-stream` and V2.4 responds with `Content-Type: application/json; charset=utf-8`.
+- **Stateless JSON-RPC 2.0**: No `Mcp-Session-Id`, no sticky sessions, and no persistent SSE worker slots. Clients declare `Accept: application/json, text/event-stream` and V2.5 responds with `Content-Type: application/json; charset=utf-8`.
 - **Zero Extra Dependencies**: Built strictly with native standard libraries in every runtime (`node:crypto`, Python `json`/`hmac`, Go `encoding/json`/`crypto/subtle`, PHP `json_decode`/`hash_equals`), preserving Alpine footprints and `CGO_ENABLED=0` static Go builds.
-- **Separate Fail-Closed Authentication**: `MCP_TOKEN` is strictly separate from `ADMIN_TOKEN`. If `MCP_TOKEN` is unset or empty, `POST /mcp` fails closed with HTTP `503` (`MCP_TOKEN_UNCONFIGURED`). Missing or invalid Bearer tokens return HTTP `401` (`UNAUTHORIZED`) via constant-time comparison.
+- **Scoped & Rotating Fail-Closed Authentication**: MCP tokens are strictly separate from `ADMIN_TOKEN`.
+  - `MCP_TOKEN` — Primary operator token (`role: "operator"`, `rotationSlot: "current"`).
+  - `MCP_TOKEN_PREVIOUS` — Optional previous operator token for zero-downtime rotation (`role: "operator"`, `rotationSlot: "previous"`).
+  - `MCP_READONLY_TOKEN` — Optional read-only token (`role: "readonly"`, `rotationSlot: "readonly"`). Allows read/inspect/`dry_run` operations and `GET`/`HEAD`/`OPTIONS` dispatches; blocks mutating methods with JSON-RPC `-32004` (`READ_ONLY_TOKEN`).
+  - If both `MCP_TOKEN` and `MCP_READONLY_TOKEN` are unset or empty, `POST /mcp` fails closed with HTTP `503` (`MCP_TOKEN_UNCONFIGURED`). Missing or invalid Bearer tokens return HTTP `401` (`UNAUTHORIZED`) via constant-time comparison.
 - **DNS Rebinding Guard**: Non-empty browser `Origin` headers must match an entry in the comma-separated `MCP_ALLOWED_ORIGINS` allowlist; otherwise `POST /mcp` returns HTTP `403` (`ORIGIN_NOT_ALLOWED`). Empty `Origin` headers are allowed for CLI and server-to-server MCP clients.
-- **Least Privilege**: Plugin upload, activation, deactivation, and uninstall routes remain exclusively on `/admin/plugins/*` behind `ADMIN_TOKEN`. MCP exposes only read/inspect/invoke operations.
+- **Least Privilege & Tool Annotations**: Plugin upload, activation, deactivation, and uninstall routes remain exclusively on `/admin/plugins/*` behind `ADMIN_TOKEN`. Every MCP tool emits `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) so agents can gate confirmations accurately.
 - **Credential Header Stripping**: Before invoking any active V2.2 plugin handler through MCP, the host strips `authorization`, `cookie`, `proxy-authorization`, `x-admin-token`, and `x-forwarded-authorization`.
 
 ## HTTP Contract (`POST /mcp`)
@@ -26,9 +30,10 @@ Every SERVANT server template (all 4 stdlib servers and all 5 production servers
 
 | HTTP Status | JSON-RPC Code | `error.data.code` | Meaning |
 |---|---|---|---|
-| `503` | `-32003` | `MCP_TOKEN_UNCONFIGURED` | `MCP_TOKEN` env var is unset or empty |
+| `503` | `-32003` | `MCP_TOKEN_UNCONFIGURED` | Both `MCP_TOKEN` and `MCP_READONLY_TOKEN` are unset or empty |
 | `401` | `-32001` | `UNAUTHORIZED` | Missing or invalid `Authorization: Bearer <token>` |
 | `403` | `-32002` | `ORIGIN_NOT_ALLOWED` | Disallowed browser `Origin` header |
+| `200` | `-32004` | `READ_ONLY_TOKEN` | Read-only token attempted a mutating tool or HTTP method |
 | `405` | `-32600` | `METHOD_NOT_ALLOWED` | Non-`POST` request to `/mcp` (`Allow: POST`) |
 | `413` | `-32600` | `PAYLOAD_TOO_LARGE` | Request body exceeds `1 MiB` |
 | `400` | `-32700` | `PARSE_ERROR` | Malformed JSON payload |
@@ -38,35 +43,41 @@ Every SERVANT server template (all 4 stdlib servers and all 5 production servers
 
 ## Supported JSON-RPC Methods
 
-- `initialize` — Returns `protocolVersion: "2026-07-28"`, `capabilities: { tools: { listChanged: false }, resources: { subscribe: false, listChanged: false } }`, and `serverInfo: { name, version: "2.4.0" }`.
+- `initialize` — Returns `protocolVersion: "2026-07-28"`, `capabilities: { tools: { listChanged: false }, resources: { subscribe: false, listChanged: false } }`, and `serverInfo: { name, version: "2.5.0" }`.
 - `notifications/initialized` — Returns HTTP `202` (empty body) when sent as a notification without `id`, or `{}` when called with an `id`.
 - `ping` — Returns `{}`.
-- `tools/list` — Returns the 4 core tools plus auto-exposed tools derived from active V2.2 plugins in `registry.json`.
-- `tools/call` — Executes a core tool or auto-exposed plugin tool and returns `{ content: [{ type: "text", text }], structuredContent, isError }`.
-- `resources/list` — Returns the 2 built-in read-only JSON resources.
+- `tools/list` — Returns the **7 core tools** (all with `annotations`) plus auto-exposed tools derived from active plugins in `registry.json`.
+- `tools/call` — Executes a core tool or auto-exposed plugin tool and returns `{ content: [{ type: "text", text }], structuredContent, isError }`. Plugin tools and `servant_invoke_plugin` support optional `dry_run: true`.
+- `resources/list` — Returns the **3 built-in read-only JSON resources**.
 - `resources/read` — Returns `{ contents: [{ uri, mimeType: "application/json", text }] }`.
 
 ## Core Tools & Resources
 
-| Identifier | Kind | Description |
-|---|---|---|
-| `servant_server_info` | Core Tool | Service name, runtime identifier, tier, MCP revision, timestamp, and active plugin count |
-| `servant_health_check` | Core Tool | Live healthy status, runtime identifier, uptime seconds, active plugin count, and registry revision |
-| `servant_list_plugins` | Core Tool | Sanitized plugin list from `registry.json` including derived MCP tool names |
-| `servant_invoke_plugin` | Core Tool | Fallback invoker accepting `pluginId`, `method`, `path`, optional `query`, and optional `body` |
-| `servant://server/info` | Resource | Read-only JSON projection matching `servant_server_info` |
-| `servant://plugins/registry` | Resource | Read-only sanitized projection of `/app/data/registry.json` (no absolute host paths or secrets) |
+| Identifier | Kind | Read-Only Hint | Description |
+|---|---|---|---|
+| `servant_whoami` | Core Tool | `true` | Active token role, `readOnly` flag, `rotationSlot` (`current` / `previous` / `readonly`), and allowed tool scope |
+| `servant_server_info` | Core Tool | `true` | Service name, runtime identifier, tier, MCP revision, server version `2.5.0`, timestamp, and active plugin count |
+| `servant_health_check` | Core Tool | `true` | Live healthy status, runtime identifier, uptime seconds, active plugin count, and registry revision |
+| `servant_list_plugins` | Core Tool | `true` | Sanitized plugin list from `registry.json` including derived MCP tool names |
+| `servant_invoke_plugin` | Core Tool | `false` | Fallback invoker accepting `pluginId`, `method`, `path`, optional `query`, optional `body`, and optional `dry_run` |
+| `servant_plugin_validate` | Core Tool | `true` | Pre-flight validator for candidate `manifest.json` objects with derived 64-char tool-name preview (zero disk writes) |
+| `servant_tail_logs` | Core Tool | `true` | Recent sanitized MCP log entries (max 50 in-memory ring buffer: `timestamp`, `event`, `tool`, `method`, `status`, `durationMs`, `role` — no headers, tokens, or bodies) |
+| `servant://server/info` | Resource | — | Read-only JSON projection matching `servant_server_info` |
+| `servant://plugins/registry` | Resource | — | Read-only sanitized projection of `/app/data/registry.json` (no absolute host paths or secrets) |
+| `servant://server/metrics` | Resource | — | Live uptime, RSS bytes, active plugins, registry revision, request/tool/error counters, recent errors, and avg/p95 latency (last 200 requests) |
 
-## Dynamic Plugin Tool Auto-Exposure
+## Dynamic Plugin Tool Auto-Exposure & Rich Route Metadata
 
 For every plugin in `registry.json` with `status === "active"`:
 
-- For each declared route `{ method, path }`:
-  - `pluginSlug`: replace `-` with `_` in `plugin.id`.
-  - `routeSlug`: lowercase `path`, replace runs of non-`[a-z0-9]` with `_`, trim leading/trailing `_` (use `root` if empty).
-  - Tool name: `plugin_<pluginSlug>_<routeSlug>`. If two routes on the same plugin share the same slug (e.g., `GET /items` and `POST /items`), append `_<method>` in lowercase. Truncate cleanly to 64 characters if needed.
-  - Invoking the tool dispatches into the runtime's existing V2.2 plugin engine with credential headers stripped.
-  - Deactivating or uninstalling a plugin removes its auto-exposed tool immediately on the next `tools/list` call.
+- Each declared route in `manifest.json` accepts `{ method, path }` plus optional V2.5 metadata:
+  - `description` (string, max 240 chars) — prepended to the tool description in `tools/list`.
+  - `readOnly` (boolean) — overrides default HTTP-method `readOnlyHint` derivation (`GET`/`HEAD`/`OPTIONS` = read-only, `PUT` = idempotent, `DELETE` = destructive + idempotent, `POST`/`PATCH`/`ALL` = mutating).
+  - `inputSchema` (JSON object) — defines the `body` schema for the generated tool.
+  - `outputSchema` (JSON object) — surfaced directly as `tool.outputSchema` in `tools/list`.
+- Tool naming: `plugin_<pluginSlug>_<routeSlug>` (truncated cleanly to 64 characters; appends `_<method>` on collision).
+- `dry_run: true`: validates plugin ID, method, path, `pathParams`, and read-only scope without executing the plugin isolate, returning `{ dryRun: true, pluginActive, wouldInvoke, role, readOnly }`.
+- Deactivating or uninstalling a plugin removes its auto-exposed tool immediately on the next `tools/list` call.
 
 ## Per-Template Implementation Matrix
 
@@ -74,13 +85,15 @@ For every plugin in `registry.json` with `status === "active"`:
 |---|---|---|---|
 | `templates/node` | `mcp-server.mjs` | `mcp-server.test.mjs` | Raw `node:http`, 1 MiB body cap, `worker_threads` dispatch |
 | `templates/node-fastify` | `mcp-server.mjs` | `mcp-server.test.mjs` | Fastify 5 route parity, `bodyLimit` + `onError` aligned |
-| `templates/python` | `mcp_server.py` | `test_mcp_server.py` | Stdlib `json` + `hmac`, zero extra pip deps |
+| `templates/python` | `mcp_server.py` | `test_mcp_server.py` | Stdlib `json` + `hmac`, thread-safe `deque` metrics & ring buffer |
 | `templates/python-fastapi` | `mcp_server.py` | `test_mcp_server.py` | FastAPI `@app.post("/mcp")`, registry mtime sync for `--workers 2` |
-| `templates/go` | `mcp_server.go` | `mcp_server_test.go` | Pure Go `encoding/json` + `crypto/subtle`, `CGO_ENABLED=0` |
+| `templates/go` | `mcp_server.go` | `mcp_server_test.go` | Pure Go `encoding/json` + `crypto/subtle`, `sync.Mutex`, `CGO_ENABLED=0` |
 | `templates/go-fiber` | `mcp_server.go` | `mcp_server_test.go` | Fiber v2 `/mcp`, `sync.RWMutex` + `wazero` WASM bridge |
 | `templates/php` | `mcp_server.php` | `mcp_server_test.php` | Pure PHP 8.6 CLI SAPI, `hash_equals`, closure dispatch |
 | `templates/php-frankenphp` | `mcp_server.php` | `mcp_server_test.php` | Persistent ZTS worker + Caddy `@blocked` rules |
 | `templates/php-fpm-nginx` | `mcp_server.php` | `mcp_server_test.php` | Nginx FastCGI explicit header pass-through (`Authorization`, `Origin`, `Mcp-*`) |
+
+> Note on PHP/multi-worker diagnostics: `servant_tail_logs` and `servant://server/metrics` hold process-local in-memory state (zero external KV/Redis deps). Persistent workers (Node, Go, Python, FrankenPHP) accumulate across requests; short-lived PHP CLI/FPM workers report the active process/worker state.
 
 ## Verification
 
