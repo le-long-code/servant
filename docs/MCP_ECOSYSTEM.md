@@ -114,4 +114,5 @@ While all 9 base SERVANT runtimes remain stateless on MCP `2.5.0`, the optional 
 - **2 resources**: `servant://hub/status` and `servant://workspace/{workspace}/brief`.
 - **Signed multimedia delivery**: `GET /vfs/download/:blobHash` with HMAC-SHA256 verification, `X-Content-Type-Options: nosniff`, `Content-Disposition: attachment`, and HTTP `Range` (`206 Partial Content` / `416`).
 - Full architecture, SQLite pragmas (`DELETE` / `busy_timeout=5000`), and rollout checklist: [`docs/AGENT_HUB_V3_PLAN.md`](./AGENT_HUB_V3_PLAN.md).
+- Companion vs. embedded vs. plugin trade-offs, per-language implications, and code comparisons: [`docs/V3_LANGUAGE_AND_ARCHITECTURE_GUIDE.md`](./V3_LANGUAGE_AND_ARCHITECTURE_GUIDE.md).
 - Enable alongside the unified stack via `docker compose -f docker-compose.all.coolify.yml --profile agent-hub up -d servant-agent-hub`.

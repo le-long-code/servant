@@ -51,3 +51,16 @@ When extending SERVANT servers with admin-uploaded `.zip` plugins (upload → ac
 
 See [Common Framework & Dynamic ZIP Plugin Ecosystem](./PLUGIN_ECOSYSTEM.md) for the complete `manifest.json` contract, security checklist, and language comparison matrix.
 
+---
+
+## 5. V3.0 Agent-Native State Architecture (Companion vs. Embedded vs. Plugins)
+
+For stateful V3.0 capabilities (SQLite/FTS5 memory, hybrid VFS + multimedia `Range` downloads, read-only ZIP pack mounts/snapshots, leased task scheduler, and agent-native CMS), SERVANT keeps all 9 base servers lean and ships **`templates/agent-hub`** as an optional zero-dependency Node.js 22+ companion container:
+
+- **Companion (`templates/agent-hub`)**: One shared state store across all runtimes, preserves `CGO_ENABLED=0` static Go binaries and `64M` PHP/Go limits, and keeps security auditing in one codebase.
+- **As V2.2 `.zip` Plugins**: Best for **domain workflows** (CMS rules, approvals, small text VFS), **not** ideal for large multimedia HTTP `Range` streaming, >5 MiB ZIP mounts, or background cron/scheduler loops under the current plugin contract.
+- **Embedded Per Language**: Viable when deploying a **single** runtime (Python 3.15 is smallest zero-dep at ~2,400–2,900 est. LOC; Go 1.27 has the strongest `archive/zip` + `http.ServeContent` + goroutine scheduler).
+
+See [V3.0 Language & Architecture Guide](./V3_LANGUAGE_AND_ARCHITECTURE_GUIDE.md) for measured LOC comparisons, real side-by-side code snippets, and the full decision matrix.
+
+

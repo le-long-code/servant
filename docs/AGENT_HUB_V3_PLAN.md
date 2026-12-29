@@ -48,3 +48,7 @@ Upgrade SERVANT into a full **agent-native platform** by adding **one lightweigh
 | `templates/agent-hub` | `node --test templates/agent-hub/agent-hub.test.mjs` (**6/6 PASS**), `node --check` (**OK**), contract JSON (**OK**) | `docker compose -f templates/agent-hub/docker-compose.yml up --build` (Docker-gated; Docker not installed locally) |
 | 9 base SERVANT runtimes | Untouched (remain lean & `CGO_ENABLED=0`) | Existing `MODE=docker VARIANT=all ./scripts/test-mcp.sh` |
 | Studio app | `lib/mcp-plan.test.ts` + `lib/papihost-mcp.test.ts` (**13/13 PASS**), `compile_applet` + `lint_applet` | — |
+
+## Further Reading
+
+- [V3.0 Language & Architecture Guide (Companion vs. Embedded vs. Plugins)](./V3_LANGUAGE_AND_ARCHITECTURE_GUIDE.md) — full trade-off matrix, plugin-sandbox assessment, per-language implications, measured LOC counts, and side-by-side code snippets.

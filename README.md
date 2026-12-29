@@ -73,6 +73,7 @@ VARIANT=all ./scripts/test-plugins.sh
 
 ## Documentation Index
 
+- [V3.0 Language & Architecture Guide (Companion vs. Embedded vs. Plugins)](./docs/V3_LANGUAGE_AND_ARCHITECTURE_GUIDE.md)
 - [V3.0 Agent Companion Service Plan (`templates/agent-hub`)](./docs/AGENT_HUB_V3_PLAN.md)
 - [MCP Ecosystem Specification (V2.5 & V3.0 Companion)](./docs/MCP_ECOSYSTEM.md)
 - [IONOS VPS & Cloud-Init Setup Guide (Ubuntu 26.04 + Docker)](./docs/VPS_CLOUD_INIT.md)

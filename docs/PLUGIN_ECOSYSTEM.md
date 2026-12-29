@@ -149,3 +149,12 @@ All 9 SERVANT Dockerfiles pre-create `/app/data/plugins` owned by their unprivil
 * **Fastest Zero-Dependency Implementation:** **Python 3.15 (`templates/python`)** and **PHP-FPM + Nginx (`templates/php-fpm-nginx`)** require almost no architectural changes—Python includes `zipfile` + `importlib` in stdlib, while PHP-FPM gives clean per-request isolation and immediate unload.
 * **Best Security & True Unload Semantics:** **Go + `wazero` (WASM)** provides strict memory sandboxing, deterministic unload (`Close()`), zero CGO, and sub-millisecond dispatch, making it the strongest choice when plugins come from untrusted or multi-tenant admins.
 * **Best JavaScript/TypeScript Ecosystem Fit:** **Node.js 26 (`Fastify 5`) + `node:worker_threads`** avoids V8 ESM cache leaks and protects the main event loop from blocking plugin code.
+
+---
+
+## 5. Plugins vs. V3.0 Companion Service (`templates/agent-hub`)
+
+Use **`.zip` plugins** for hot-swappable **domain logic** (CMS workflows, approval policies, webhook adapters, small JSON/text tools). Keep **heavy stateful infrastructure** (large multimedia HTTP `Range` streaming, >5 MiB ZIP mounts/snapshots, durable background job scheduling, signed download URLs, and cross-runtime shared SQLite/FTS5 memory) in **`templates/agent-hub`** (or a dedicated host capability).
+
+For the full feature-by-feature fit matrix, per-language implementation implications, measured LOC counts, and side-by-side code comparisons, see [V3.0 Language & Architecture Guide](./V3_LANGUAGE_AND_ARCHITECTURE_GUIDE.md).
+

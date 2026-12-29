@@ -17,8 +17,11 @@ const DOC_FILES = [
   { id: 'plugin-manifest-schema', title: 'Plugin Manifest Schema (JSON)', path: 'docs/plugin-contract/manifest.schema.json' },
   { id: 'plugin-registry-schema', title: 'Plugin Registry Schema (JSON)', path: 'docs/plugin-contract/registry.schema.json' },
   { id: 'plugin-openapi', title: 'Plugin Control Plane (OpenAPI 3.1)', path: 'docs/plugin-contract/openapi.json' },
-  { id: 'mcp-ecosystem', title: 'MCP Ecosystem Contract (V2.4)', path: 'docs/MCP_ECOSYSTEM.md' },
+  { id: 'mcp-ecosystem', title: 'MCP Ecosystem Contract (V2.5 & V3.0)', path: 'docs/MCP_ECOSYSTEM.md' },
   { id: 'mcp-request-schema', title: 'MCP Request Schema (JSON)', path: 'docs/mcp-contract/mcp-request.schema.json' },
+  { id: 'v3-language-guide', title: 'V3.0 Language & Architecture Guide', path: 'docs/V3_LANGUAGE_AND_ARCHITECTURE_GUIDE.md' },
+  { id: 'agent-hub-v3-plan', title: 'V3.0 Agent Hub Plan', path: 'docs/AGENT_HUB_V3_PLAN.md' },
+  { id: 'agent-hub-contract', title: 'Agent Hub V3.0 Contract (JSON)', path: 'docs/agent-hub/agent-hub-contract.json' },
 ];
 
 export async function GET() {
