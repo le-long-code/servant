@@ -316,6 +316,44 @@ services:
       servant-php-fpm-nginx:
         condition: service_healthy
 
+  # Optional SERVANT V3.0 Agent Companion Service (SQLite FTS5 memory, hybrid VFS + ZIP packs, scheduler, CMS).
+  # Usage:
+  #   docker compose -f docker-compose.all.coolify.yml --profile agent-hub up -d servant-agent-hub
+  servant-agent-hub:
+    profiles: ["agent-hub"]
+    build:
+      context: ./templates/agent-hub
+      dockerfile: Dockerfile
+    environment:
+      - PORT=3100
+      - NODE_ENV=production
+      - DATA_DIR=/app/data
+      - MCP_TOKEN=${MCP_TOKEN:-}
+      - MCP_TOKEN_PREVIOUS=${MCP_TOKEN_PREVIOUS:-}
+      - MCP_READONLY_TOKEN=${MCP_READONLY_TOKEN:-}
+      - MCP_ALLOWED_ORIGINS=${MCP_ALLOWED_ORIGINS:-}
+      - VFS_SIGNING_SECRET=${VFS_SIGNING_SECRET:-}
+      - WEBHOOK_SECRET=${WEBHOOK_SECRET:-}
+      - WEBHOOK_ALLOWED_HOSTS=${WEBHOOK_ALLOWED_HOSTS:-}
+      - SCHEDULER_INTERVAL_SECONDS=${SCHEDULER_INTERVAL_SECONDS:-0}
+      - DATABASE_URL=${DATABASE_URL:-}
+    volumes:
+      - servant_agent_hub_data:/app/data
+    expose:
+      - "3100"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: "0.75"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3100/health"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
 volumes:
   servant_node_data:
   servant_node_fastify_data:
@@ -326,3 +364,4 @@ volumes:
   servant_php_data:
   servant_php_frankenphp_data:
   servant_php_fpm_data:
+  servant_agent_hub_data:

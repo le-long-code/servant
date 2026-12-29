@@ -1,5 +1,14 @@
 # Changelog
 
+## [3.0.0] - 2026-12-29
+
+### Added
+- **SERVANT V3.0 Agent Companion Service (`templates/agent-hub`)** (`version: "3.0.0"`, MCP protocol revision `2026-07-28`, zero external runtime dependencies, Node.js 22+ built-ins only; all 9 base SERVANT servers remain untouched and lean):
+  - **Hardened ZIP VFS Library (`zip-vfs.mjs`)**: Central-directory random-access reader/writer using `STORE` (method `0`) for media extensions and `DEFLATE` for text/JSON, with strict Zip Slip, symlink (`0o120000`), encrypted flag, duplicate/case-collision, and compression-bomb (>100×) rejection.
+  - **Hybrid VFS + Multimedia Store (`vfs-store.mjs`)**: SHA-256 content-addressed blobs with atomic writes, cross-workspace deduplication, byte quotas, versioning, soft-delete, read-only `/packs/<packId>/...` ZIP mounts (zero extraction), snapshot export/import with manifest checksum validation, and short-lived HMAC-signed `/vfs/download/:hash` URLs with HTTP `Range` (`206 Partial Content`).
+  - **Persistent Memory, Task Scheduler & Agent-Native CMS (`state-store.mjs`)**: Embedded `node:sqlite` (`journal_mode = DELETE`, `busy_timeout = 5000`, `foreign_keys = ON`) with FTS5 BM25 recall, fail-closed optional PostgreSQL adapter contract via `DATABASE_URL`, durable leased jobs (`idempotency_key`, exponential backoff, `dead_letter`, recurring intervals, HMAC-signed outbound webhooks), optimistic-locked CMS tasks with agent leasing, human-in-the-loop approvals, append-only `activity_log`, and compact `servant://workspace/{workspace}/brief` resource.
+  - **MCP Server, Container & Compose Assets**: `server.mjs` (32 annotated tools, 2 resources, fail-closed `MCP_TOKEN`/`MCP_TOKEN_PREVIOUS`/`MCP_READONLY_TOKEN` auth, `WEBHOOK_ALLOWED_HOSTS` SSRF guard), `package.json`, non-root `Dockerfile`, standalone `docker-compose.yml`, optional `agent-hub` profile in `docker-compose.all.coolify.yml`, `.env.example` placeholders, `docs/AGENT_HUB_V3_PLAN.md`, `docs/agent-hub/agent-hub-contract.json`, and `templates/agent-hub/agent-hub.test.mjs`.
+
 ## [2.5.0] - 2026-12-29
 
 ### Added

@@ -1,0 +1,948 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+export class StoreError extends Error {
+  constructor(code, message, status = 400) {
+    super(message);
+    this.name = 'StoreError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
+const VALID_TASK_STATUSES = new Set(['todo', 'in_progress', 'blocked', 'review', 'done']);
+const VALID_PROJECT_STATUSES = new Set(['active', 'paused', 'archived']);
+const VALID_APPROVAL_DECISIONS = new Set(['approved', 'rejected']);
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+function makeId(prefix) {
+  return `${prefix}_${crypto.randomBytes(6).toString('hex')}`;
+}
+
+function parseJsonSafe(raw, fallback) {
+  if (!raw || typeof raw !== 'string') {
+    return fallback;
+  }
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+
+function sanitizeFtsQuery(raw) {
+  const tokens = String(raw || '')
+    .replace(/[^\p{L}\p{N}_-]+/gu, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 12);
+  if (tokens.length === 0) {
+    return '';
+  }
+  return tokens.map((tok) => `"${tok}"*`).join(' OR ');
+}
+
+/**
+ * Inspect database backend selection.
+ * Default is embedded SQLite (node:sqlite) with journal_mode=DELETE & busy_timeout=5000.
+ * PostgreSQL is supported as an external scale adapter contract via DATABASE_URL.
+ */
+export function resolveStorageBackend(env = process.env) {
+  const dbUrl = String(env.DATABASE_URL || '').trim();
+  if (dbUrl) {
+    if (!/^postgres(ql)?:\/\//i.test(dbUrl)) {
+      throw new StoreError('INVALID_DATABASE_URL', 'DATABASE_URL must start with postgres:// or postgresql://');
+    }
+    return {
+      backend: 'postgres',
+      configured: true,
+      note: 'External PostgreSQL configured. Install optional `pg` adapter in production or use default SQLite.',
+    };
+  }
+  return {
+    backend: 'sqlite',
+    configured: true,
+    note: 'Embedded SQLite (DELETE journal mode, busy_timeout=5000, FTS5 enabled).',
+  };
+}
+
+export class AgentStateStore {
+  constructor({ dataDir, dbPath, webhookSecret = '' }) {
+    this.dataDir = dataDir;
+    this.dbPath = dbPath || path.join(this.dataDir, 'agent-hub.sqlite');
+    this.webhookSecret = String(webhookSecret || '').trim();
+    if (this.dbPath !== ':memory:') {
+      fs.mkdirSync(path.dirname(this.dbPath), { recursive: true });
+    }
+    this.db = new DatabaseSync(this.dbPath);
+    this.initSchema();
+  }
+
+  initSchema() {
+    // Verified PapiHost Hub standard: DELETE journal mode + busy_timeout=5000
+    // avoids stale -wal/-shm corruption across restarts and networked volumes.
+    this.db.exec(`
+      PRAGMA journal_mode = DELETE;
+      PRAGMA busy_timeout = 5000;
+      PRAGMA foreign_keys = ON;
+
+      CREATE TABLE IF NOT EXISTS memories (
+        id TEXT PRIMARY KEY,
+        workspace TEXT NOT NULL,
+        mem_key TEXT NOT NULL,
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        pinned INTEGER NOT NULL DEFAULT 0,
+        version INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(workspace, mem_key)
+      );
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+        mem_id UNINDEXED,
+        workspace UNINDEXED,
+        title,
+        content,
+        tags
+      );
+
+      CREATE TABLE IF NOT EXISTS vfs_files (
+        workspace TEXT NOT NULL,
+        path TEXT NOT NULL,
+        blob_hash TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        mime_type TEXT NOT NULL,
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        owner TEXT NOT NULL DEFAULT 'agent',
+        version INTEGER NOT NULL DEFAULT 1,
+        deleted_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY(workspace, path)
+      );
+
+      CREATE TABLE IF NOT EXISTS vfs_packs (
+        workspace TEXT NOT NULL,
+        pack_id TEXT NOT NULL,
+        zip_filename TEXT NOT NULL,
+        entry_count INTEGER NOT NULL,
+        total_bytes INTEGER NOT NULL,
+        archive_bytes INTEGER NOT NULL,
+        sha256 TEXT NOT NULL,
+        mounted_at TEXT NOT NULL,
+        PRIMARY KEY(workspace, pack_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS jobs (
+        id TEXT PRIMARY KEY,
+        workspace TEXT NOT NULL,
+        idempotency_key TEXT UNIQUE,
+        kind TEXT NOT NULL,
+        target TEXT NOT NULL,
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        run_at TEXT NOT NULL,
+        interval_seconds INTEGER,
+        status TEXT NOT NULL DEFAULT 'pending',
+        lease_until TEXT,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        max_attempts INTEGER NOT NULL DEFAULT 3,
+        last_error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS job_runs (
+        id TEXT PRIMARY KEY,
+        job_id TEXT NOT NULL,
+        attempt INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        response_status INTEGER,
+        error_message TEXT,
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        ran_at TEXT NOT NULL,
+        FOREIGN KEY(job_id) REFERENCES jobs(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS cms_projects (
+        id TEXT PRIMARY KEY,
+        workspace TEXT NOT NULL,
+        slug TEXT NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        goal TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'active',
+        version INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(workspace, slug)
+      );
+
+      CREATE TABLE IF NOT EXISTS cms_tasks (
+        id TEXT PRIMARY KEY,
+        workspace TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'todo',
+        priority INTEGER NOT NULL DEFAULT 2,
+        version INTEGER NOT NULL DEFAULT 1,
+        claimed_by TEXT,
+        lease_expires_at TEXT,
+        artifact_paths_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY(project_id) REFERENCES cms_projects(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS cms_comments (
+        id TEXT PRIMARY KEY,
+        workspace TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        author TEXT NOT NULL,
+        body TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY(task_id) REFERENCES cms_tasks(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS cms_approvals (
+        id TEXT PRIMARY KEY,
+        workspace TEXT NOT NULL,
+        action_kind TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'pending',
+        requested_by TEXT NOT NULL,
+        resolved_by TEXT,
+        resolution_reason TEXT,
+        created_at TEXT NOT NULL,
+        resolved_at TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS activity_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        workspace TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        action TEXT NOT NULL,
+        target TEXT,
+        summary TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+    `);
+  }
+
+  close() {
+    this.db.close();
+  }
+
+  recordActivity({ workspace = 'default', actor = 'agent', action, target = null, summary }) {
+    this.db
+      .prepare('INSERT INTO activity_log (workspace, actor, action, target, summary, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(workspace, actor.slice(0, 64), action.slice(0, 64), target, String(summary || '').slice(0, 300), nowIso());
+  }
+
+  listActivity(workspace = 'default', limit = 30) {
+    const cap = Math.max(1, Math.min(200, Number(limit) || 30));
+    return this.db
+      .prepare('SELECT id, workspace, actor, action, target, summary, created_at AS createdAt FROM activity_log WHERE workspace = ? ORDER BY id DESC LIMIT ?')
+      .all(workspace, cap);
+  }
+
+  // ---- Persistent Memory + FTS5 ----
+
+  saveMemory({ workspace = 'default', key, title, content, tags = [], pinned = false, actor = 'agent' }) {
+    const cleanKey = String(key || '').trim();
+    if (!cleanKey || cleanKey.length > 120) {
+      throw new StoreError('INVALID_MEMORY_KEY', 'key must be a non-empty string (max 120 chars)');
+    }
+    const cleanTitle = String(title || cleanKey).trim().slice(0, 200);
+    const cleanContent = String(content ?? '').slice(0, 100000);
+    const cleanTags = Array.isArray(tags)
+      ? tags.filter((t) => typeof t === 'string' && t.trim()).map((t) => t.trim().slice(0, 40)).slice(0, 20)
+      : [];
+    const ts = nowIso();
+    const existing = this.db
+      .prepare('SELECT id, version FROM memories WHERE workspace = ? AND mem_key = ?')
+      .get(workspace, cleanKey);
+
+    let id;
+    let version;
+    if (existing) {
+      id = existing.id;
+      version = existing.version + 1;
+      this.db
+        .prepare(
+          'UPDATE memories SET title = ?, content = ?, tags_json = ?, pinned = ?, version = ?, updated_at = ? WHERE id = ?'
+        )
+        .run(cleanTitle, cleanContent, JSON.stringify(cleanTags), pinned ? 1 : 0, version, ts, id);
+      this.db.prepare('DELETE FROM memories_fts WHERE mem_id = ?').run(id);
+    } else {
+      id = makeId('mem');
+      version = 1;
+      this.db
+        .prepare(
+          'INSERT INTO memories (id, workspace, mem_key, title, content, tags_json, pinned, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        )
+        .run(id, workspace, cleanKey, cleanTitle, cleanContent, JSON.stringify(cleanTags), pinned ? 1 : 0, version, ts, ts);
+    }
+
+    this.db
+      .prepare('INSERT INTO memories_fts (mem_id, workspace, title, content, tags) VALUES (?, ?, ?, ?, ?)')
+      .run(id, workspace, cleanTitle, cleanContent, cleanTags.join(' '));
+
+    this.recordActivity({
+      workspace,
+      actor,
+      action: existing ? 'memory.update' : 'memory.create',
+      target: cleanKey,
+      summary: `${cleanTitle} (v${version})`,
+    });
+
+    return this.getMemory(workspace, cleanKey);
+  }
+
+  getMemory(workspace = 'default', key) {
+    const row = this.db
+      .prepare('SELECT * FROM memories WHERE workspace = ? AND mem_key = ?')
+      .get(workspace, String(key || '').trim());
+    if (!row) {
+      return null;
+    }
+    return {
+      id: row.id,
+      workspace: row.workspace,
+      key: row.mem_key,
+      title: row.title,
+      content: row.content,
+      tags: parseJsonSafe(row.tags_json, []),
+      pinned: row.pinned === 1,
+      version: row.version,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  searchMemories({ workspace = 'default', query = '', limit = 20 }) {
+    const cap = Math.max(1, Math.min(100, Number(limit) || 20));
+    const ftsQuery = sanitizeFtsQuery(query);
+    if (!ftsQuery) {
+      const rows = this.db
+        .prepare('SELECT * FROM memories WHERE workspace = ? ORDER BY pinned DESC, updated_at DESC LIMIT ?')
+        .all(workspace, cap);
+      return rows.map((row) => ({
+        id: row.id,
+        workspace: row.workspace,
+        key: row.mem_key,
+        title: row.title,
+        content: row.content,
+        tags: parseJsonSafe(row.tags_json, []),
+        pinned: row.pinned === 1,
+        version: row.version,
+        updatedAt: row.updated_at,
+      }));
+    }
+
+    const rows = this.db
+      .prepare(
+        `SELECT m.*, bm25(memories_fts) AS rank
+         FROM memories_fts
+         JOIN memories m ON m.id = memories_fts.mem_id
+         WHERE memories_fts MATCH ? AND m.workspace = ?
+         ORDER BY m.pinned DESC, rank ASC
+         LIMIT ?`
+      )
+      .all(ftsQuery, workspace, cap);
+    return rows.map((row) => ({
+      id: row.id,
+      workspace: row.workspace,
+      key: row.mem_key,
+      title: row.title,
+      content: row.content,
+      tags: parseJsonSafe(row.tags_json, []),
+      pinned: row.pinned === 1,
+      version: row.version,
+      updatedAt: row.updated_at,
+    }));
+  }
+
+  deleteMemory(workspace = 'default', key, actor = 'agent') {
+    const existing = this.db
+      .prepare('SELECT id, mem_key FROM memories WHERE workspace = ? AND mem_key = ?')
+      .get(workspace, String(key || '').trim());
+    if (!existing) {
+      return false;
+    }
+    this.db.prepare('DELETE FROM memories_fts WHERE mem_id = ?').run(existing.id);
+    this.db.prepare('DELETE FROM memories WHERE id = ?').run(existing.id);
+    this.recordActivity({
+      workspace,
+      actor,
+      action: 'memory.delete',
+      target: existing.mem_key,
+      summary: `Deleted memory ${existing.mem_key}`,
+    });
+    return true;
+  }
+
+  // ---- VFS Metadata Helpers ----
+
+  upsertVfsFile({ workspace, filePath, blobHash, sizeBytes, mimeType, tags, owner }) {
+    const ts = nowIso();
+    const existing = this.db
+      .prepare('SELECT version FROM vfs_files WHERE workspace = ? AND path = ?')
+      .get(workspace, filePath);
+    if (existing) {
+      const nextVersion = existing.version + 1;
+      this.db
+        .prepare(
+          'UPDATE vfs_files SET blob_hash = ?, size_bytes = ?, mime_type = ?, tags_json = ?, owner = ?, version = ?, deleted_at = NULL, updated_at = ? WHERE workspace = ? AND path = ?'
+        )
+        .run(blobHash, sizeBytes, mimeType, JSON.stringify(tags || []), owner, nextVersion, ts, workspace, filePath);
+    } else {
+      this.db
+        .prepare(
+          'INSERT INTO vfs_files (workspace, path, blob_hash, size_bytes, mime_type, tags_json, owner, version, deleted_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?)'
+        )
+        .run(workspace, filePath, blobHash, sizeBytes, mimeType, JSON.stringify(tags || []), owner, ts, ts);
+    }
+    return this.getVfsFile(workspace, filePath);
+  }
+
+  getVfsFile(workspace, filePath) {
+    const row = this.db
+      .prepare('SELECT * FROM vfs_files WHERE workspace = ? AND path = ? AND deleted_at IS NULL')
+      .get(workspace, filePath);
+    if (!row) {
+      return null;
+    }
+    return {
+      workspace: row.workspace,
+      path: row.path,
+      blobHash: row.blob_hash,
+      sizeBytes: row.size_bytes,
+      size_bytes: row.size_bytes,
+      mimeType: row.mime_type,
+      tags: parseJsonSafe(row.tags_json, []),
+      owner: row.owner,
+      version: row.version,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  listVfsFiles(workspace, prefix = '', limit = 100) {
+    const likePattern = `${String(prefix || '').replace(/[\\%_]/g, '\\$&')}%`;
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM vfs_files WHERE workspace = ? AND deleted_at IS NULL AND path LIKE ? ESCAPE '\\' ORDER BY path ASC LIMIT ?"
+      )
+      .all(workspace, likePattern, limit);
+    return rows.map((row) => ({
+      workspace: row.workspace,
+      path: row.path,
+      blobHash: row.blob_hash,
+      sizeBytes: row.size_bytes,
+      mimeType: row.mime_type,
+      tags: parseJsonSafe(row.tags_json, []),
+      owner: row.owner,
+      version: row.version,
+      updatedAt: row.updated_at,
+    }));
+  }
+
+  softDeleteVfsFile(workspace, filePath) {
+    const info = this.db
+      .prepare('UPDATE vfs_files SET deleted_at = ?, updated_at = ? WHERE workspace = ? AND path = ? AND deleted_at IS NULL')
+      .run(nowIso(), nowIso(), workspace, filePath);
+    return info.changes > 0;
+  }
+
+  getWorkspaceVfsUsage(workspace) {
+    const row = this.db
+      .prepare('SELECT COALESCE(SUM(size_bytes), 0) AS total FROM vfs_files WHERE workspace = ? AND deleted_at IS NULL')
+      .get(workspace);
+    return Number(row?.total || 0);
+  }
+
+  upsertVfsPack({ workspace, packId, zipFilename, entryCount, totalBytes, archiveBytes, sha256 }) {
+    const ts = nowIso();
+    this.db
+      .prepare(
+        `INSERT INTO vfs_packs (workspace, pack_id, zip_filename, entry_count, total_bytes, archive_bytes, sha256, mounted_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(workspace, pack_id) DO UPDATE SET
+           zip_filename = excluded.zip_filename,
+           entry_count = excluded.entry_count,
+           total_bytes = excluded.total_bytes,
+           archive_bytes = excluded.archive_bytes,
+           sha256 = excluded.sha256,
+           mounted_at = excluded.mounted_at`
+      )
+      .run(workspace, packId, zipFilename, entryCount, totalBytes, archiveBytes, sha256, ts);
+    return this.getVfsPack(workspace, packId);
+  }
+
+  getVfsPack(workspace, packId) {
+    return this.db
+      .prepare('SELECT * FROM vfs_packs WHERE workspace = ? AND pack_id = ?')
+      .get(workspace, packId) || null;
+  }
+
+  listVfsPacks(workspace) {
+    return this.db
+      .prepare('SELECT * FROM vfs_packs WHERE workspace = ? ORDER BY pack_id ASC')
+      .all(workspace);
+  }
+
+  deleteVfsPack(workspace, packId) {
+    const info = this.db
+      .prepare('DELETE FROM vfs_packs WHERE workspace = ? AND pack_id = ?')
+      .run(workspace, packId);
+    return info.changes > 0;
+  }
+
+  // ---- Durable Leased Task Scheduler & Signed Webhook Outbox ----
+
+  enqueueJob({
+    workspace = 'default',
+    idempotencyKey = null,
+    kind = 'webhook',
+    target,
+    payload = {},
+    runAt = null,
+    intervalSeconds = null,
+    maxAttempts = 3,
+    actor = 'agent',
+  }) {
+    if (!target || typeof target !== 'string') {
+      throw new StoreError('INVALID_JOB_TARGET', 'target is required');
+    }
+    if (kind !== 'webhook' && kind !== 'internal_note') {
+      throw new StoreError('INVALID_JOB_KIND', 'kind must be webhook or internal_note');
+    }
+    if (idempotencyKey) {
+      const existing = this.db
+        .prepare('SELECT * FROM jobs WHERE idempotency_key = ?')
+        .get(String(idempotencyKey));
+      if (existing) {
+        return { ...this.formatJob(existing), deduplicated: true };
+      }
+    }
+    const id = makeId('job');
+    const ts = nowIso();
+    const scheduledAt = runAt ? new Date(runAt).toISOString() : ts;
+    const boundedMax = Math.max(1, Math.min(10, Number(maxAttempts) || 3));
+    const boundedInterval = intervalSeconds ? Math.max(10, Number(intervalSeconds)) : null;
+
+    this.db
+      .prepare(
+        `INSERT INTO jobs (id, workspace, idempotency_key, kind, target, payload_json, run_at, interval_seconds, status, lease_until, attempts, max_attempts, last_error, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, 0, ?, NULL, ?, ?)`
+      )
+      .run(id, workspace, idempotencyKey || null, kind, target, JSON.stringify(payload || {}), scheduledAt, boundedInterval, boundedMax, ts, ts);
+
+    this.recordActivity({
+      workspace,
+      actor,
+      action: 'scheduler.enqueue',
+      target: id,
+      summary: `Scheduled ${kind} -> ${target}`,
+    });
+
+    return this.formatJob(this.db.prepare('SELECT * FROM jobs WHERE id = ?').get(id));
+  }
+
+  formatJob(row) {
+    if (!row) {
+      return null;
+    }
+    return {
+      id: row.id,
+      workspace: row.workspace,
+      idempotencyKey: row.idempotency_key,
+      kind: row.kind,
+      target: row.target,
+      payload: parseJsonSafe(row.payload_json, {}),
+      runAt: row.run_at,
+      intervalSeconds: row.interval_seconds,
+      status: row.status,
+      leaseUntil: row.lease_until,
+      attempts: row.attempts,
+      maxAttempts: row.max_attempts,
+      lastError: row.last_error,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  listJobs(workspace = 'default', status = null, limit = 50) {
+    const cap = Math.max(1, Math.min(200, Number(limit) || 50));
+    const rows = status
+      ? this.db
+          .prepare('SELECT * FROM jobs WHERE workspace = ? AND status = ? ORDER BY run_at ASC LIMIT ?')
+          .all(workspace, status, cap)
+      : this.db
+          .prepare('SELECT * FROM jobs WHERE workspace = ? ORDER BY run_at ASC LIMIT ?')
+          .all(workspace, cap);
+    return rows.map((r) => this.formatJob(r));
+  }
+
+  cancelJob(workspace = 'default', jobId, actor = 'agent') {
+    const info = this.db
+      .prepare("UPDATE jobs SET status = 'cancelled', updated_at = ? WHERE workspace = ? AND id = ? AND status IN ('pending', 'leased')")
+      .run(nowIso(), workspace, jobId);
+    if (info.changes > 0) {
+      this.recordActivity({
+        workspace,
+        actor,
+        action: 'scheduler.cancel',
+        target: jobId,
+        summary: `Cancelled job ${jobId}`,
+      });
+    }
+    return info.changes > 0;
+  }
+
+  signWebhookPayload(rawBody) {
+    if (!this.webhookSecret) {
+      return '';
+    }
+    const sig = crypto.createHmac('sha256', this.webhookSecret).update(rawBody).digest('hex');
+    return `sha256=${sig}`;
+  }
+
+  async tickDueJobs({ maxJobs = 10, executor = null, now = new Date() } = {}) {
+    const nowStr = now.toISOString();
+    const leaseStr = new Date(now.getTime() + 60_000).toISOString();
+    const due = this.db
+      .prepare(
+        `SELECT * FROM jobs
+         WHERE (status = 'pending' AND run_at <= ?)
+            OR (status = 'leased' AND lease_until <= ?)
+         ORDER BY run_at ASC
+         LIMIT ?`
+      )
+      .all(nowStr, nowStr, Math.max(1, Math.min(50, maxJobs)));
+
+    const results = [];
+    for (const row of due) {
+      const claim = this.db
+        .prepare("UPDATE jobs SET status = 'leased', lease_until = ?, attempts = attempts + 1, updated_at = ? WHERE id = ? AND ((status = 'pending') OR (status = 'leased' AND lease_until <= ?))")
+        .run(leaseStr, nowStr, row.id, nowStr);
+      if (claim.changes === 0) {
+        continue;
+      }
+      const attempt = row.attempts + 1;
+      const startMs = Date.now();
+      let ok = false;
+      let respStatus = null;
+      let errMsg = null;
+
+      try {
+        const payload = parseJsonSafe(row.payload_json, {});
+        if (row.kind === 'internal_note') {
+          this.recordActivity({
+            workspace: row.workspace,
+            actor: 'scheduler',
+            action: 'scheduler.note',
+            target: row.target,
+            summary: payload.message || `Scheduled note for ${row.target}`,
+          });
+          ok = true;
+          respStatus = 200;
+        } else if (executor) {
+          const out = await executor(this.formatJob({ ...row, attempts: attempt }));
+          ok = Boolean(out?.ok);
+          respStatus = out?.status ?? (ok ? 200 : 500);
+          errMsg = ok ? null : String(out?.error || 'Executor failed');
+        } else {
+          const bodyStr = JSON.stringify({ jobId: row.id, workspace: row.workspace, attempt, payload });
+          const headers = { 'Content-Type': 'application/json' };
+          const sig = this.signWebhookPayload(bodyStr);
+          if (sig) {
+            headers['X-Servant-Signature'] = sig;
+          }
+          const resp = await fetch(row.target, { method: 'POST', headers, body: bodyStr });
+          respStatus = resp.status;
+          ok = resp.ok;
+          if (!ok) {
+            errMsg = `HTTP ${resp.status}`;
+          }
+        }
+      } catch (err) {
+        ok = false;
+        errMsg = err?.message || 'Execution error';
+      }
+
+      const durationMs = Date.now() - startMs;
+      this.db
+        .prepare('INSERT INTO job_runs (id, job_id, attempt, status, response_status, error_message, duration_ms, ran_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(makeId('run'), row.id, attempt, ok ? 'ok' : 'failed', respStatus, errMsg, durationMs, nowIso());
+
+      if (ok) {
+        if (row.interval_seconds) {
+          const nextRun = new Date(now.getTime() + row.interval_seconds * 1000).toISOString();
+          this.db
+            .prepare("UPDATE jobs SET status = 'pending', run_at = ?, lease_until = NULL, attempts = 0, last_error = NULL, updated_at = ? WHERE id = ?")
+            .run(nextRun, nowIso(), row.id);
+        } else {
+          this.db
+            .prepare("UPDATE jobs SET status = 'completed', lease_until = NULL, last_error = NULL, updated_at = ? WHERE id = ?")
+            .run(nowIso(), row.id);
+        }
+      } else if (attempt >= row.max_attempts) {
+        this.db
+          .prepare("UPDATE jobs SET status = 'dead_letter', lease_until = NULL, last_error = ?, updated_at = ? WHERE id = ?")
+          .run(errMsg, nowIso(), row.id);
+      } else {
+        const backoffSec = Math.min(3600, 15 * 2 ** (attempt - 1));
+        const retryAt = new Date(now.getTime() + backoffSec * 1000).toISOString();
+        this.db
+          .prepare("UPDATE jobs SET status = 'pending', run_at = ?, lease_until = NULL, last_error = ?, updated_at = ? WHERE id = ?")
+          .run(retryAt, errMsg, nowIso(), row.id);
+      }
+
+      results.push({ jobId: row.id, ok, attempt, status: ok ? (row.interval_seconds ? 'rescheduled' : 'completed') : (attempt >= row.max_attempts ? 'dead_letter' : 'retry_scheduled'), error: errMsg });
+    }
+
+    return { processed: results.length, results };
+  }
+
+  // ---- Agent-Native Project Management CMS ----
+
+  upsertProject({ workspace = 'default', slug, title, description = '', goal = '', status = 'active', actor = 'agent' }) {
+    const cleanSlug = String(slug || '').trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-');
+    if (!cleanSlug) {
+      throw new StoreError('INVALID_PROJECT_SLUG', 'slug is required');
+    }
+    if (!VALID_PROJECT_STATUSES.has(status)) {
+      throw new StoreError('INVALID_STATUS', 'status must be active, paused, or archived');
+    }
+    const ts = nowIso();
+    const existing = this.db
+      .prepare('SELECT id, version FROM cms_projects WHERE workspace = ? AND slug = ?')
+      .get(workspace, cleanSlug);
+    if (existing) {
+      this.db
+        .prepare('UPDATE cms_projects SET title = ?, description = ?, goal = ?, status = ?, version = ?, updated_at = ? WHERE id = ?')
+        .run(String(title || cleanSlug), String(description || ''), String(goal || ''), status, existing.version + 1, ts, existing.id);
+    } else {
+      this.db
+        .prepare('INSERT INTO cms_projects (id, workspace, slug, title, description, goal, status, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)')
+        .run(makeId('prj'), workspace, cleanSlug, String(title || cleanSlug), String(description || ''), String(goal || ''), status, ts, ts);
+    }
+    this.recordActivity({
+      workspace,
+      actor,
+      action: existing ? 'cms.project.update' : 'cms.project.create',
+      target: cleanSlug,
+      summary: String(title || cleanSlug),
+    });
+    return this.db.prepare('SELECT * FROM cms_projects WHERE workspace = ? AND slug = ?').get(workspace, cleanSlug);
+  }
+
+  listProjects(workspace = 'default') {
+    return this.db
+      .prepare('SELECT * FROM cms_projects WHERE workspace = ? ORDER BY updated_at DESC')
+      .all(workspace);
+  }
+
+  createTask({ workspace = 'default', projectSlug, title, body = '', priority = 2, artifactPaths = [], actor = 'agent' }) {
+    const proj = this.db
+      .prepare('SELECT id FROM cms_projects WHERE workspace = ? AND slug = ?')
+      .get(workspace, String(projectSlug || '').trim().toLowerCase());
+    if (!proj) {
+      throw new StoreError('PROJECT_NOT_FOUND', `Project not found: ${projectSlug}`, 404);
+    }
+    const id = makeId('tsk');
+    const ts = nowIso();
+    const paths = Array.isArray(artifactPaths) ? artifactPaths.filter((p) => typeof p === 'string').slice(0, 20) : [];
+    this.db
+      .prepare(
+        `INSERT INTO cms_tasks (id, workspace, project_id, title, body, status, priority, version, claimed_by, lease_expires_at, artifact_paths_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'todo', ?, 1, NULL, NULL, ?, ?, ?)`
+      )
+      .run(id, workspace, proj.id, String(title || '').slice(0, 200), String(body || ''), Math.max(0, Math.min(4, Number(priority) || 2)), JSON.stringify(paths), ts, ts);
+
+    this.recordActivity({ workspace, actor, action: 'cms.task.create', target: id, summary: String(title || '').slice(0, 120) });
+    return this.getTask(workspace, id);
+  }
+
+  formatTask(row) {
+    if (!row) {
+      return null;
+    }
+    return {
+      id: row.id,
+      workspace: row.workspace,
+      projectId: row.project_id,
+      title: row.title,
+      body: row.body,
+      status: row.status,
+      priority: row.priority,
+      version: row.version,
+      claimedBy: row.claimed_by,
+      leaseExpiresAt: row.lease_expires_at,
+      artifactPaths: parseJsonSafe(row.artifact_paths_json, []),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  getTask(workspace, taskId) {
+    return this.formatTask(this.db.prepare('SELECT * FROM cms_tasks WHERE workspace = ? AND id = ?').get(workspace, taskId));
+  }
+
+  claimTask({ workspace = 'default', taskId, agentId, leaseSeconds = 300 }) {
+    const task = this.db.prepare('SELECT * FROM cms_tasks WHERE workspace = ? AND id = ?').get(workspace, taskId);
+    if (!task) {
+      throw new StoreError('TASK_NOT_FOUND', `Task not found: ${taskId}`, 404);
+    }
+    const nowMs = Date.now();
+    const activeLease = task.claimed_by && task.lease_expires_at && Date.parse(task.lease_expires_at) > nowMs;
+    if (activeLease && task.claimed_by !== agentId) {
+      throw new StoreError('TASK_LEASED', `Task is currently claimed by ${task.claimed_by} until ${task.lease_expires_at}`, 409);
+    }
+    const leaseUntil = new Date(nowMs + Math.max(30, Math.min(3600, Number(leaseSeconds) || 300)) * 1000).toISOString();
+    this.db
+      .prepare("UPDATE cms_tasks SET claimed_by = ?, lease_expires_at = ?, status = CASE WHEN status = 'todo' THEN 'in_progress' ELSE status END, version = version + 1, updated_at = ? WHERE id = ?")
+      .run(String(agentId || 'agent'), leaseUntil, nowIso(), taskId);
+    this.recordActivity({ workspace, actor: String(agentId || 'agent'), action: 'cms.task.claim', target: taskId, summary: `Claimed until ${leaseUntil}` });
+    return this.getTask(workspace, taskId);
+  }
+
+  updateTask({ workspace = 'default', taskId, expectedVersion, status, title, body, artifactPaths, releaseLease = false, actor = 'agent' }) {
+    const task = this.db.prepare('SELECT * FROM cms_tasks WHERE workspace = ? AND id = ?').get(workspace, taskId);
+    if (!task) {
+      throw new StoreError('TASK_NOT_FOUND', `Task not found: ${taskId}`, 404);
+    }
+    if (typeof expectedVersion === 'number' && expectedVersion !== task.version) {
+      throw new StoreError('VERSION_CONFLICT', `Expected version ${expectedVersion}, current version is ${task.version}`, 409);
+    }
+    const nextStatus = status ?? task.status;
+    if (!VALID_TASK_STATUSES.has(nextStatus)) {
+      throw new StoreError('INVALID_STATUS', `Invalid task status: ${nextStatus}`);
+    }
+    const nextPaths = Array.isArray(artifactPaths) ? JSON.stringify(artifactPaths.filter((p) => typeof p === 'string').slice(0, 20)) : task.artifact_paths_json;
+    const claimedBy = releaseLease || nextStatus === 'done' ? null : task.claimed_by;
+    const leaseExp = releaseLease || nextStatus === 'done' ? null : task.lease_expires_at;
+    this.db
+      .prepare('UPDATE cms_tasks SET title = ?, body = ?, status = ?, artifact_paths_json = ?, claimed_by = ?, lease_expires_at = ?, version = version + 1, updated_at = ? WHERE id = ?')
+      .run(
+        title !== undefined ? String(title).slice(0, 200) : task.title,
+        body !== undefined ? String(body) : task.body,
+        nextStatus,
+        nextPaths,
+        claimedBy,
+        leaseExp,
+        nowIso(),
+        taskId
+      );
+    this.recordActivity({ workspace, actor, action: 'cms.task.update', target: taskId, summary: `Status -> ${nextStatus} (v${task.version + 1})` });
+    return this.getTask(workspace, taskId);
+  }
+
+  listTasks(workspace = 'default', status = null, limit = 50) {
+    const cap = Math.max(1, Math.min(200, Number(limit) || 50));
+    const rows = status
+      ? this.db.prepare('SELECT * FROM cms_tasks WHERE workspace = ? AND status = ? ORDER BY priority ASC, updated_at DESC LIMIT ?').all(workspace, status, cap)
+      : this.db.prepare('SELECT * FROM cms_tasks WHERE workspace = ? ORDER BY priority ASC, updated_at DESC LIMIT ?').all(workspace, cap);
+    return rows.map((r) => this.formatTask(r));
+  }
+
+  addComment({ workspace = 'default', taskId, author = 'agent', body }) {
+    const task = this.db.prepare('SELECT id FROM cms_tasks WHERE workspace = ? AND id = ?').get(workspace, taskId);
+    if (!task) {
+      throw new StoreError('TASK_NOT_FOUND', `Task not found: ${taskId}`, 404);
+    }
+    const id = makeId('cmt');
+    const ts = nowIso();
+    this.db
+      .prepare('INSERT INTO cms_comments (id, workspace, task_id, author, body, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(id, workspace, taskId, String(author).slice(0, 64), String(body || '').slice(0, 4000), ts);
+    this.recordActivity({ workspace, actor: author, action: 'cms.comment.add', target: taskId, summary: String(body || '').slice(0, 120) });
+    return { id, workspace, taskId, author, body: String(body || ''), createdAt: ts };
+  }
+
+  requestApproval({ workspace = 'default', actionKind, summary, payload = {}, requestedBy = 'agent' }) {
+    const id = makeId('apr');
+    const ts = nowIso();
+    this.db
+      .prepare(
+        "INSERT INTO cms_approvals (id, workspace, action_kind, summary, payload_json, status, requested_by, created_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)"
+      )
+      .run(id, workspace, String(actionKind || 'action').slice(0, 80), String(summary || '').slice(0, 300), JSON.stringify(payload || {}), String(requestedBy).slice(0, 64), ts);
+    this.recordActivity({ workspace, actor: requestedBy, action: 'approval.request', target: id, summary: String(summary || '').slice(0, 120) });
+    return { id, workspace, actionKind, summary, status: 'pending', requestedBy, createdAt: ts };
+  }
+
+  resolveApproval({ workspace = 'default', approvalId, decision, resolvedBy = 'operator', reason = '' }) {
+    if (!VALID_APPROVAL_DECISIONS.has(decision)) {
+      throw new StoreError('INVALID_DECISION', 'decision must be approved or rejected');
+    }
+    const ts = nowIso();
+    const info = this.db
+      .prepare("UPDATE cms_approvals SET status = ?, resolved_by = ?, resolution_reason = ?, resolved_at = ? WHERE workspace = ? AND id = ? AND status = 'pending'")
+      .run(decision, String(resolvedBy).slice(0, 64), String(reason || '').slice(0, 300), ts, workspace, approvalId);
+    if (info.changes === 0) {
+      throw new StoreError('APPROVAL_NOT_PENDING', `Approval ${approvalId} not found or already resolved`, 404);
+    }
+    this.recordActivity({ workspace, actor: resolvedBy, action: `approval.${decision}`, target: approvalId, summary: String(reason || decision) });
+    return this.db.prepare('SELECT * FROM cms_approvals WHERE id = ?').get(approvalId);
+  }
+
+  getWorkspaceBrief(workspace = 'default') {
+    const nowStr = nowIso();
+    const projects = this.listProjects(workspace).slice(0, 10).map((p) => ({
+      slug: p.slug,
+      title: p.title,
+      goal: p.goal,
+      status: p.status,
+    }));
+    const blockers = this.listTasks(workspace, 'blocked', 10).map((t) => ({ id: t.id, title: t.title, priority: t.priority }));
+    const leased = this.db
+      .prepare('SELECT id, title, claimed_by AS claimedBy, lease_expires_at AS leaseExpiresAt FROM cms_tasks WHERE workspace = ? AND lease_expires_at > ? ORDER BY lease_expires_at ASC LIMIT 10')
+      .all(workspace, nowStr);
+    const pendingApprovals = this.db
+      .prepare("SELECT id, action_kind AS actionKind, summary, requested_by AS requestedBy FROM cms_approvals WHERE workspace = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 10")
+      .all(workspace);
+    const pinnedMemories = this.db
+      .prepare('SELECT mem_key AS key, title, version, updated_at AS updatedAt FROM memories WHERE workspace = ? AND pinned = 1 ORDER BY updated_at DESC LIMIT 10')
+      .all(workspace);
+    const recentFiles = this.listVfsFiles(workspace, '', 10).map((f) => ({
+      path: f.path,
+      sizeBytes: f.sizeBytes,
+      mimeType: f.mimeType,
+      version: f.version,
+    }));
+    const packs = this.listVfsPacks(workspace).map((p) => ({
+      packId: p.pack_id,
+      mountPath: `/packs/${p.pack_id}/`,
+      entryCount: p.entry_count,
+    }));
+    const dueJobs = this.db
+      .prepare("SELECT COUNT(*) AS count FROM jobs WHERE workspace = ? AND status = 'pending'")
+      .get(workspace);
+
+    return {
+      workspace,
+      generatedAt: nowStr,
+      storageBackend: 'sqlite',
+      projects,
+      openBlockers: blockers,
+      activeLeasedTasks: leased,
+      pendingApprovals,
+      pinnedMemories,
+      recentArtifacts: recentFiles,
+      mountedZipPacks: packs,
+      pendingJobCount: Number(dueJobs?.count || 0),
+      recentActivity: this.listActivity(workspace, 10),
+    };
+  }
+}

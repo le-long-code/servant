@@ -105,3 +105,13 @@ MODE=host VARIANT=python ./scripts/test-mcp.sh
 # Run full Docker smoke suite across all 9 variants
 MODE=docker VARIANT=all ./scripts/test-mcp.sh
 ```
+
+## V3.0 Agent Companion Service (`templates/agent-hub`)
+
+While all 9 base SERVANT runtimes remain stateless on MCP `2.5.0`, the optional zero-dependency **`templates/agent-hub`** companion container (`mcpVersion: "3.0.0"`, protocol revision `2026-07-28`, port `3100`, 10 MiB max body) adds:
+
+- **32 typed MCP tools** (see [`docs/agent-hub/agent-hub-contract.json`](./agent-hub/agent-hub-contract.json)) covering FTS5 persistent memory, hybrid content-addressed VFS + read-only ZIP pack mounts & snapshots, durable leased job scheduling with HMAC-signed webhooks, and an agent-native CMS with task leasing, optimistic locking, approvals, and audit logging.
+- **2 resources**: `servant://hub/status` and `servant://workspace/{workspace}/brief`.
+- **Signed multimedia delivery**: `GET /vfs/download/:blobHash` with HMAC-SHA256 verification, `X-Content-Type-Options: nosniff`, `Content-Disposition: attachment`, and HTTP `Range` (`206 Partial Content` / `416`).
+- Full architecture, SQLite pragmas (`DELETE` / `busy_timeout=5000`), and rollout checklist: [`docs/AGENT_HUB_V3_PLAN.md`](./AGENT_HUB_V3_PLAN.md).
+- Enable alongside the unified stack via `docker compose -f docker-compose.all.coolify.yml --profile agent-hub up -d servant-agent-hub`.

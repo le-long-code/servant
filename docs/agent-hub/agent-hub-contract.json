@@ -1,0 +1,64 @@
+{
+  "name": "servant-agent-hub",
+  "version": "3.0.0",
+  "protocolVersion": "2026-07-28",
+  "defaultStorageBackend": "sqlite",
+  "supportedStorageBackends": ["sqlite", "postgres"],
+  "sqlitePragmas": {
+    "journal_mode": "DELETE",
+    "busy_timeout": 5000,
+    "foreign_keys": "ON"
+  },
+  "vfs": {
+    "layout": "content-addressed-blobs-plus-zip-packs",
+    "blobShardDepth": 2,
+    "maxFileBytes": 52428800,
+    "defaultWorkspaceQuotaBytes": 262144000,
+    "signedUrlDefaultTtlSeconds": 300,
+    "storeMediaExtensions": [".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".mp4", ".webm", ".mov", ".mp3", ".ogg", ".wav", ".flac", ".pdf", ".zip", ".gz"]
+  },
+  "zipLimits": {
+    "maxEntries": 500,
+    "maxEntryBytes": 52428800,
+    "maxTotalUncompressedBytes": 104857600,
+    "maxCompressionRatio": 100
+  },
+  "tools": [
+    "hub_whoami",
+    "hub_status",
+    "memory_save",
+    "memory_search",
+    "memory_get",
+    "memory_delete",
+    "vfs_put",
+    "vfs_stat",
+    "vfs_list",
+    "vfs_read_text",
+    "vfs_sign_url",
+    "vfs_delete",
+    "vfs_mount_zip",
+    "vfs_unmount_zip",
+    "vfs_list_packs",
+    "vfs_export_zip",
+    "vfs_import_zip",
+    "scheduler_enqueue",
+    "scheduler_list",
+    "scheduler_cancel",
+    "scheduler_tick",
+    "cms_project_upsert",
+    "cms_project_list",
+    "cms_task_create",
+    "cms_task_claim",
+    "cms_task_update",
+    "cms_task_list",
+    "cms_comment_add",
+    "cms_approval_request",
+    "cms_approval_resolve",
+    "cms_activity_tail",
+    "cms_workspace_brief"
+  ],
+  "resources": [
+    "servant://hub/status",
+    "servant://workspace/{workspace}/brief"
+  ]
+}

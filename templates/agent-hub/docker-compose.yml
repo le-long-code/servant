@@ -1,0 +1,38 @@
+services:
+  servant-agent-hub:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      - PORT=3100
+      - NODE_ENV=production
+      - DATA_DIR=/app/data
+      - MCP_TOKEN=${MCP_TOKEN:-}
+      - MCP_TOKEN_PREVIOUS=${MCP_TOKEN_PREVIOUS:-}
+      - MCP_READONLY_TOKEN=${MCP_READONLY_TOKEN:-}
+      - MCP_ALLOWED_ORIGINS=${MCP_ALLOWED_ORIGINS:-}
+      - VFS_SIGNING_SECRET=${VFS_SIGNING_SECRET:-}
+      - WEBHOOK_SECRET=${WEBHOOK_SECRET:-}
+      - WEBHOOK_ALLOWED_HOSTS=${WEBHOOK_ALLOWED_HOSTS:-}
+      - SCHEDULER_INTERVAL_SECONDS=${SCHEDULER_INTERVAL_SECONDS:-0}
+      - DATABASE_URL=${DATABASE_URL:-}
+      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-}
+    volumes:
+      - servant_agent_hub_data:/app/data
+    ports:
+      - "3100:3100"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: "0.75"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3100/health"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  servant_agent_hub_data:

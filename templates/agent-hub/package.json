@@ -1,0 +1,14 @@
+{
+  "name": "servant-agent-hub",
+  "version": "3.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-dependency SERVANT V3.0 Agent Companion Service (SQLite FTS5 memory, hybrid VFS + ZIP packs, leased scheduler, and agent-native CMS)",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test"
+  }
+}

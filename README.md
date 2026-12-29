@@ -22,6 +22,23 @@ SERVANT helps engineering teams and autonomous AI agents scaffold, inspect, benc
   - `GET /health` → `{"status":"healthy","runtime":"<variant>"}`
 - **Stdlib vs. Production Comparison**: Interactive toggles across the Templates Workbench, Benchmark Lab, Coolify Compose Studio, and Monthly Cost Estimator.
 
+## V3.0 Agent Companion Service (`templates/agent-hub`)
+
+Keep all 9 base SERVANT servers lean and stateless while adding full agent-native state via one zero-dependency Node.js 22+ companion container (`templates/agent-hub`, port `3100`):
+
+- **Persistent Memory (SQLite + FTS5)**: Embedded `node:sqlite` (`journal_mode = DELETE`, `busy_timeout = 5000`, `foreign_keys = ON`) with BM25 FTS5 recall and an optional external PostgreSQL scale contract via `DATABASE_URL`.
+- **Hybrid VFS + Multimedia Store + ZIP Packs**: SHA-256 content-addressed blobs with deduplication, quotas, versioning, soft-delete, read-only `/packs/<packId>/...` ZIP mounts (no extraction), atomic snapshot export/import (`STORE` method `0` for media, `DEFLATE` for text), and HMAC-signed `/vfs/download/:hash` URLs with HTTP `Range` (`206 Partial Content`).
+- **Durable Leased Scheduler & Signed Webhooks**: `idempotency_key`, exponential backoff, `dead_letter`, recurring intervals, and `HMAC-SHA256` (`X-Servant-Signature`) outbound webhooks with optional `WEBHOOK_ALLOWED_HOSTS` SSRF guard.
+- **Agent-Native Project Management CMS**: Projects, optimistic-locked tasks with time-bounded agent leasing, comments, human-in-the-loop approvals, append-only audit log, and compact `servant://workspace/{workspace}/brief` resource.
+
+```bash
+# Run locally with Node 22+ (zero npm install required)
+node --test templates/agent-hub/agent-hub.test.mjs
+
+# Or launch via Docker Compose
+docker compose -f templates/agent-hub/docker-compose.yml up --build
+```
+
 ## Quick Start
 
 ### 1. Run the SERVANT Studio Web App
@@ -56,6 +73,8 @@ VARIANT=all ./scripts/test-plugins.sh
 
 ## Documentation Index
 
+- [V3.0 Agent Companion Service Plan (`templates/agent-hub`)](./docs/AGENT_HUB_V3_PLAN.md)
+- [MCP Ecosystem Specification (V2.5 & V3.0 Companion)](./docs/MCP_ECOSYSTEM.md)
 - [IONOS VPS & Cloud-Init Setup Guide (Ubuntu 26.04 + Docker)](./docs/VPS_CLOUD_INIT.md)
 - [V2.2 Final Release Checklist & V2.3 Backlog](./docs/RELEASE_V2.2.md)
 - [Common Framework & Dynamic ZIP Plugin Ecosystem](./docs/PLUGIN_ECOSYSTEM.md)
