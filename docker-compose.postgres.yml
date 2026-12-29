@@ -1,0 +1,38 @@
+services:
+  servant-postgres:
+    image: postgres:17-alpine
+    environment:
+      - POSTGRES_DB=${POSTGRES_DB:-servant}
+      - POSTGRES_USER=${POSTGRES_USER:-postgres}
+      - POSTGRES_PASSWORD=${PG_SUPERUSER_PASSWORD:?Set PG_SUPERUSER_PASSWORD in .env}
+      - PG_RO_PASSWORD=${PG_RO_PASSWORD:?Set PG_RO_PASSWORD in .env}
+      - PG_RW_PASSWORD=${PG_RW_PASSWORD:?Set PG_RW_PASSWORD in .env}
+      - PG_ADMIN_PASSWORD=${PG_ADMIN_PASSWORD:?Set PG_ADMIN_PASSWORD in .env}
+    command:
+      - "postgres"
+      - "-c"
+      - "max_connections=100"
+      - "-c"
+      - "shared_buffers=128MB"
+      - "-c"
+      - "statement_timeout=2000"
+    volumes:
+      - servant_pg_data:/var/lib/postgresql/data
+      - ./scripts/postgres-init/01-init-roles.sh:/docker-entrypoint-initdb.d/01-init-roles.sh:ro
+    expose:
+      - "5432"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: "1.00"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-servant}"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  servant_pg_data:

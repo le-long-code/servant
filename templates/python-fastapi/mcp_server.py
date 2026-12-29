@@ -28,6 +28,8 @@ STRIPPED_HEADERS = frozenset(
         "proxy-authorization",
         "x-admin-token",
         "x-forwarded-authorization",
+        "x-servant-mcp-role",
+        "x-servant-confirm",
     }
 )
 ALLOWED_INVOKE_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
@@ -183,21 +185,29 @@ def _build_tool_name(plugin_id: str, route_path: str, method: str, used: set[str
     return candidate
 
 
-def _route_annotations(route_method: str, explicit_read_only: Any) -> dict[str, bool]:
+ROLE_RANK = {"readonly": 0, "operator": 1, "pg-admin": 2}
+
+
+def _route_annotations(route_method: str, explicit_read_only: Any, explicit_destructive: Any = None) -> dict[str, bool]:
     if isinstance(explicit_read_only, bool):
+        destr = explicit_destructive if isinstance(explicit_destructive, bool) else ((not explicit_read_only) and route_method == "DELETE")
         return {
             "readOnlyHint": explicit_read_only,
-            "destructiveHint": (not explicit_read_only) and route_method == "DELETE",
+            "destructiveHint": destr,
             "idempotentHint": explicit_read_only or route_method in ("PUT", "DELETE"),
             "openWorldHint": False,
         }
     if route_method in READONLY_METHODS:
-        return dict(READONLY_ANNOTATIONS)
+        out = dict(READONLY_ANNOTATIONS)
+        out["destructiveHint"] = explicit_destructive is True
+        return out
     if route_method == "DELETE":
         return {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False}
     if route_method == "PUT":
-        return {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
-    return dict(MUTATING_ANNOTATIONS)
+        return {"readOnlyHint": False, "destructiveHint": explicit_destructive is True, "idempotentHint": True, "openWorldHint": False}
+    out = dict(MUTATING_ANNOTATIONS)
+    out["destructiveHint"] = explicit_destructive is True
+    return out
 
 
 def _extract_path_params(route_path: str) -> list[str]:
@@ -327,7 +337,10 @@ def _build_dynamic_plugin_tools(plugins: list[dict[str, Any]]) -> list[dict[str,
             route_method = str(route.get("method") or "ALL").upper()
             tool_name = _build_tool_name(plugin_id, route_path, route_method, used)
             param_names = _extract_path_params(route_path)
-            annotations = _route_annotations(route_method, route.get("readOnly"))
+            annotations = _route_annotations(route_method, route.get("readOnly"), route.get("destructive"))
+            raw_min_role = route.get("minRole")
+            min_role = raw_min_role if isinstance(raw_min_role, str) and raw_min_role in ROLE_RANK else ("readonly" if annotations["readOnlyHint"] else "operator")
+            requires_confirm = route.get("requiresConfirm") is True
 
             input_schema = route.get("inputSchema")
             props: dict[str, Any] = {
@@ -345,6 +358,11 @@ def _build_dynamic_plugin_tools(plugins: list[dict[str, Any]]) -> list[dict[str,
                     "default": False,
                 },
             }
+            if requires_confirm:
+                props["confirm"] = {
+                    "type": "string",
+                    "description": 'Exact target identifier (or "EXECUTE" for raw SQL) required to confirm this destructive action.',
+                }
             if route_method == "ALL":
                 props["method"] = {
                     "type": "string",
@@ -359,11 +377,12 @@ def _build_dynamic_plugin_tools(plugins: list[dict[str, Any]]) -> list[dict[str,
                     "additionalProperties": False,
                 }
 
+            role_suffix = f" [role: {min_role}]" if min_role != "readonly" else ""
             raw_desc = route.get("description")
             desc = (
-                f'{raw_desc.strip()} ({route_method} {route_path} on plugin "{plugin_id}")'
+                f'{raw_desc.strip()}{role_suffix} ({route_method} {route_path} on plugin "{plugin_id}")'
                 if isinstance(raw_desc, str) and raw_desc.strip()
-                else f'Invoke active plugin "{plugin_id}" route {route_method} {route_path}.'
+                else f'Invoke active plugin "{plugin_id}" route {route_method} {route_path}.{role_suffix}'
             )
             tool_def: dict[str, Any] = {
                 "name": tool_name,
@@ -385,6 +404,8 @@ def _build_dynamic_plugin_tools(plugins: list[dict[str, Any]]) -> list[dict[str,
                     "routeMethod": route_method,
                     "routePath": route_path,
                     "readOnly": annotations["readOnlyHint"],
+                    "minRole": min_role,
+                    "requiresConfirm": requires_confirm,
                     "tool": tool_def,
                 }
             )
@@ -545,6 +566,7 @@ class McpServer:
         get_mcp_token: Callable[[], str | None] | None = None,
         get_mcp_token_previous: Callable[[], str | None] | None = None,
         get_mcp_readonly_token: Callable[[], str | None] | None = None,
+        get_pg_admin_token: Callable[[], str | None] | None = None,
         get_allowed_origins: Callable[[], str | None] | None = None,
     ) -> None:
         self.plugin_manager = plugin_manager
@@ -553,6 +575,7 @@ class McpServer:
         self._get_mcp_token = get_mcp_token or (lambda: os.environ.get("MCP_TOKEN"))
         self._get_mcp_token_previous = get_mcp_token_previous or (lambda: os.environ.get("MCP_TOKEN_PREVIOUS"))
         self._get_mcp_readonly_token = get_mcp_readonly_token or (lambda: os.environ.get("MCP_READONLY_TOKEN"))
+        self._get_pg_admin_token = get_pg_admin_token or (lambda: os.environ.get("PG_ADMIN_TOKEN"))
         self._get_allowed_origins = get_allowed_origins or (lambda: os.environ.get("MCP_ALLOWED_ORIGINS"))
         self._lock = threading.Lock()
         self._total_requests = 0
@@ -599,7 +622,8 @@ class McpServer:
         primary = (self._get_mcp_token() or "").strip()
         previous = (self._get_mcp_token_previous() or "").strip()
         readonly = (self._get_mcp_readonly_token() or "").strip()
-        if not primary and not readonly:
+        pg_admin = (self._get_pg_admin_token() or "").strip()
+        if not primary and not readonly and not pg_admin:
             return None, (
                 503,
                 _base_headers(),
@@ -614,12 +638,14 @@ class McpServer:
                 _jsonrpc_error(None, -32001, "Missing or invalid Bearer token", "UNAUTHORIZED"),
             )
         provided = auth_header[len("Bearer ") :].strip()
+        if pg_admin and _constant_time_equal(pg_admin, provided):
+            return {"role": "pg-admin", "readOnly": False, "rotationSlot": "pg-admin", "rank": ROLE_RANK["pg-admin"]}, None
         if primary and _constant_time_equal(primary, provided):
-            return {"role": "operator", "readOnly": False, "rotationSlot": "current"}, None
+            return {"role": "operator", "readOnly": False, "rotationSlot": "current", "rank": ROLE_RANK["operator"]}, None
         if previous and _constant_time_equal(previous, provided):
-            return {"role": "operator", "readOnly": False, "rotationSlot": "previous"}, None
+            return {"role": "operator", "readOnly": False, "rotationSlot": "previous", "rank": ROLE_RANK["operator"]}, None
         if readonly and _constant_time_equal(readonly, provided):
-            return {"role": "readonly", "readOnly": True, "rotationSlot": "readonly"}, None
+            return {"role": "readonly", "readOnly": True, "rotationSlot": "readonly", "rank": ROLE_RANK["readonly"]}, None
         return None, (
             401,
             _base_headers(),
@@ -627,18 +653,22 @@ class McpServer:
         )
 
     def _build_whoami(self, auth: dict[str, Any]) -> dict[str, Any]:
+        scope = (
+            "read-only core and plugin tools"
+            if auth["readOnly"]
+            else ("all core, operator, and pg-admin plugin tools" if auth["role"] == "pg-admin" else "core and operator plugin tools (excludes pg-admin)")
+        )
         return {
             "service": "servant",
             "runtime": self.runtime,
             "tier": self.tier,
             "role": auth["role"],
+            "roleRank": auth.get("rank", 0),
             "readOnly": auth["readOnly"],
             "rotationSlot": auth["rotationSlot"],
             "mcpVersion": MCP_SERVER_VERSION,
             "protocolVersion": MCP_PROTOCOL_REVISION,
-            "allowedToolsScope": "read-only core and plugin tools"
-            if auth["readOnly"]
-            else "all core and active plugin tools",
+            "allowedToolsScope": scope,
         }
 
     def _build_server_info(self) -> dict[str, Any]:
@@ -1001,6 +1031,15 @@ class McpServer:
         if auth["readOnly"] and not effective_ro:
             self._record("readonly_denied", status=403, duration_ms=(time.monotonic() - start_t) * 1000, tool=tool_name, method=dispatch_method, role=role, is_error=True, inc_tool=True)
             return None, (200, _base_headers(), _jsonrpc_error(req_id, -32004, "Read-only MCP token cannot invoke mutating plugin tools", "READ_ONLY_TOKEN"))
+        req_rank = ROLE_RANK.get(match.get("minRole", "operator"), ROLE_RANK["operator"])
+        if auth.get("rank", 0) < req_rank:
+            self._record("role_denied", status=403, duration_ms=(time.monotonic() - start_t) * 1000, tool=tool_name, method=dispatch_method, role=role, is_error=True, inc_tool=True)
+            return None, (200, _base_headers(), _jsonrpc_error(req_id, -32004, f'Role "{role}" cannot invoke tool requiring "{match.get("minRole")}"', "INSUFFICIENT_ROLE"))
+        if match.get("requiresConfirm") and args.get("dry_run") is not True:
+            confirm_val = args.get("confirm")
+            if not isinstance(confirm_val, str) or not confirm_val.strip():
+                self._record("confirm_required", status=200, duration_ms=(time.monotonic() - start_t) * 1000, tool=tool_name, method=dispatch_method, role=role, is_error=True, inc_tool=True)
+                return None, (200, _base_headers(), _jsonrpc_error(req_id, -32602, "Destructive tool requires explicit confirm string (or dry_run: true)", "CONFIRMATION_REQUIRED"))
         target_path = _materialize_path(match["routePath"], args.get("pathParams"))
         if ".." in target_path:
             self._record("invalid_params", status=200, duration_ms=(time.monotonic() - start_t) * 1000, tool=tool_name, method=dispatch_method, role=role, is_error=True, inc_tool=True)
@@ -1019,14 +1058,20 @@ class McpServer:
                             "pluginActive": True,
                             "wouldInvoke": {"pluginId": match["pluginId"], "method": dispatch_method, "path": target_path, "query": query},
                             "role": role,
+                            "minRole": match.get("minRole"),
+                            "requiresConfirm": match.get("requiresConfirm"),
                             "readOnly": auth["readOnly"],
                         }
                     ),
                 ),
             )
+        plugin_headers = _sanitize_headers(headers)
+        plugin_headers["x-servant-mcp-role"] = role
+        if isinstance(args.get("confirm"), str):
+            plugin_headers["x-servant-confirm"] = args["confirm"]
         return (
             match["pluginId"],
-            {"method": dispatch_method, "path": target_path, "query": query, "headers": _sanitize_headers(headers), "body": args.get("body")},
+            {"method": dispatch_method, "path": target_path, "query": query, "headers": plugin_headers, "body": args.get("body")},
             tool_name,
         ), None
 

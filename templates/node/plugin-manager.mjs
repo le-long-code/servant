@@ -18,7 +18,8 @@ const SEMVER_RE =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
 const ENTRY_RE = /^(?![/\\])(?!.*\.\.)(?![A-Za-z]:)[a-zA-Z0-9._/-]+\.(mjs|py|wasm|php)$/;
 const ROUTE_PATH_RE = /^\/(?!.*\.\.)[a-zA-Z0-9/_.:*-]*$/;
-const PERMISSION_RE = /^(http:outbound|storage:plugin-rw|env:read:[A-Z][A-Z0-9_]{0,63})$/;
+const PERMISSION_RE = /^(http:outbound|storage:plugin-rw|db:postgres|env:read:[A-Z][A-Z0-9_]{0,63})$/;
+const ALLOWED_MIN_ROLES = new Set(['readonly', 'operator', 'pg-admin']);
 const SHA256_RE = /^[a-f0-9]{64}$/;
 
 const ALLOWED_RUNTIMES = new Set(['node-26', 'python-3.15', 'go-1.27', 'php-8.6']);
@@ -164,7 +165,11 @@ export function validateManifest(input) {
         return;
       }
       const routeKeys = Object.keys(route);
-      if (routeKeys.some((k) => !['method', 'path', 'description', 'readOnly', 'inputSchema', 'outputSchema'].includes(k))) {
+      if (
+        routeKeys.some(
+          (k) => !['method', 'path', 'description', 'readOnly', 'inputSchema', 'outputSchema', 'minRole', 'destructive', 'requiresConfirm'].includes(k)
+        )
+      ) {
         errors.push(`routes[${idx}] has unexpected property`);
       }
       if (typeof route.method !== 'string' || !ALLOWED_METHODS.has(route.method)) {
@@ -184,6 +189,15 @@ export function validateManifest(input) {
       }
       if (route.outputSchema !== undefined && (!route.outputSchema || typeof route.outputSchema !== 'object' || Array.isArray(route.outputSchema))) {
         errors.push(`routes[${idx}].outputSchema must be an object`);
+      }
+      if (route.minRole !== undefined && (typeof route.minRole !== 'string' || !ALLOWED_MIN_ROLES.has(route.minRole))) {
+        errors.push(`routes[${idx}].minRole must be readonly, operator, or pg-admin`);
+      }
+      if (route.destructive !== undefined && typeof route.destructive !== 'boolean') {
+        errors.push(`routes[${idx}].destructive must be a boolean`);
+      }
+      if (route.requiresConfirm !== undefined && typeof route.requiresConfirm !== 'boolean') {
+        errors.push(`routes[${idx}].requiresConfirm must be a boolean`);
       }
     });
   }

@@ -46,7 +46,8 @@ SEMVER_RE = re.compile(
 )
 ENTRY_RE = re.compile(r"^(?![/\\])(?!.*\.\.)(?![A-Za-z]:)[a-zA-Z0-9._/-]+\.(mjs|py|wasm|php)$")
 ROUTE_PATH_RE = re.compile(r"^/(?!.*\.\.)[a-zA-Z0-9/_.:*-]*$")
-PERMISSION_RE = re.compile(r"^(http:outbound|storage:plugin-rw|env:read:[A-Z][A-Z0-9_]{0,63})$")
+PERMISSION_RE = re.compile(r"^(http:outbound|storage:plugin-rw|db:postgres|env:read:[A-Z][A-Z0-9_]{0,63})$")
+ALLOWED_MIN_ROLES = frozenset({"readonly", "operator", "pg-admin"})
 SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 
 ALLOWED_RUNTIMES = frozenset({"node-26", "python-3.15", "go-1.27", "php-8.6"})
@@ -249,7 +250,10 @@ def validate_manifest(data: Any) -> dict[str, Any]:
             if not isinstance(route, dict):
                 errors.append(f"routes[{idx}] must be an object")
                 continue
-            if any(k not in ("method", "path", "description", "readOnly", "inputSchema", "outputSchema") for k in route.keys()):
+            if any(
+                k not in ("method", "path", "description", "readOnly", "inputSchema", "outputSchema", "minRole", "destructive", "requiresConfirm")
+                for k in route.keys()
+            ):
                 errors.append(f"routes[{idx}] has unexpected property")
             route_method = route.get("method")
             if not isinstance(route_method, str) or route_method not in ALLOWED_METHODS:
@@ -269,6 +273,15 @@ def validate_manifest(data: Any) -> dict[str, Any]:
             route_out = route.get("outputSchema")
             if route_out is not None and not isinstance(route_out, dict):
                 errors.append(f"routes[{idx}].outputSchema must be an object")
+            route_min_role = route.get("minRole")
+            if route_min_role is not None and (not isinstance(route_min_role, str) or route_min_role not in ALLOWED_MIN_ROLES):
+                errors.append(f"routes[{idx}].minRole must be readonly, operator, or pg-admin")
+            route_destructive = route.get("destructive")
+            if route_destructive is not None and not isinstance(route_destructive, bool):
+                errors.append(f"routes[{idx}].destructive must be a boolean")
+            route_confirm = route.get("requiresConfirm")
+            if route_confirm is not None and not isinstance(route_confirm, bool):
+                errors.append(f"routes[{idx}].requiresConfirm must be a boolean")
 
     permissions = data.get("permissions")
     if permissions is not None:

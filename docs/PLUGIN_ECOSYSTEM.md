@@ -158,3 +158,20 @@ Use **`.zip` plugins** for hot-swappable **domain logic** (CMS workflows, approv
 
 For the full feature-by-feature fit matrix, per-language implementation implications, measured LOC counts, and side-by-side code comparisons, see [V3.0 Language & Architecture Guide](./V3_LANGUAGE_AND_ARCHITECTURE_GUIDE.md).
 
+---
+
+## 6. PostgreSQL Full-CRUD & Benchmark Plugin Ecosystem (`db:postgres`)
+
+To benchmark runtimes against a shared datastore and let agents safely manage databases, schemas, tables, indexes, roles, grants, and rows, `docs/plugin-contract/manifest.schema.json` and the Node/Python plugin validators now support:
+
+- **Permission grant:** `db:postgres` (host injects optional least-privilege pools; inactive with zero idle RAM when `DATABASE_URL_*` env vars are unset).
+- **Route-level access & safety fields:**
+  - `minRole`: `"readonly"` (rank `0`), `"operator"` (rank `1`), or `"pg-admin"` (rank `2`).
+  - `destructive`: explicit boolean overriding HTTP-method `destructiveHint` inference.
+  - `requiresConfirm`: requires an explicit `confirm` string when `dry_run !== true`.
+- **Canonical contract & Phase 1 plugins:**
+  - Contract: [`docs/db-contract/pg-manager-contract.json`](./db-contract/pg-manager-contract.json) (31 routes including 5 standardized `/bench/*` routes).
+  - Node.js plugin: `templates/plugins/pg-manager-node/` (`pg-core.mjs`, `index.mjs`, `manifest.json`, `pg-core.test.mjs`).
+  - Python plugin: `templates/plugins/pg-manager-python/` (`pg_core.py`, `main.py`, `manifest.json`, `test_pg_core.py`).
+  - Phase 2 (Docker-gated): Go `wazero` `servant_db` host bridge over pure-Go `pgx/v5` (`CGO_ENABLED=0`) and PHP `pdo_pgsql` across CLI, FPM, and FrankenPHP.
+- Full plan, 3-tier role mapping, and security guardrails: [PostgreSQL Full-CRUD & Benchmark Plugin Plan](./PG_PLUGIN_ECOSYSTEM_PLAN.md).

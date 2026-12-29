@@ -22,6 +22,8 @@ const DOC_FILES = [
   { id: 'v3-language-guide', title: 'V3.0 Language & Architecture Guide', path: 'docs/V3_LANGUAGE_AND_ARCHITECTURE_GUIDE.md' },
   { id: 'agent-hub-v3-plan', title: 'V3.0 Agent Hub Plan', path: 'docs/AGENT_HUB_V3_PLAN.md' },
   { id: 'agent-hub-contract', title: 'Agent Hub V3.0 Contract (JSON)', path: 'docs/agent-hub/agent-hub-contract.json' },
+  { id: 'pg-plugin-plan', title: 'PostgreSQL Plugin Ecosystem Plan', path: 'docs/PG_PLUGIN_ECOSYSTEM_PLAN.md' },
+  { id: 'pg-manager-contract', title: 'PG Manager Plugin Contract (JSON)', path: 'docs/db-contract/pg-manager-contract.json' },
 ];
 
 export async function GET() {

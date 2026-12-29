@@ -83,6 +83,19 @@
           "outputSchema": {
             "type": "object",
             "description": "Optional JSON Schema describing the response payload."
+          },
+          "minRole": {
+            "type": "string",
+            "description": "Optional minimum MCP role tier required to call this route.",
+            "enum": ["readonly", "operator", "pg-admin"]
+          },
+          "destructive": {
+            "type": "boolean",
+            "description": "Optional explicit MCP destructiveHint override for this route."
+          },
+          "requiresConfirm": {
+            "type": "boolean",
+            "description": "Require an explicit confirm string argument when dry_run is not true."
           }
         }
       }
@@ -95,7 +108,7 @@
       "default": [],
       "items": {
         "type": "string",
-        "pattern": "^(http:outbound|storage:plugin-rw|env:read:[A-Z][A-Z0-9_]{0,63})$"
+        "pattern": "^(http:outbound|storage:plugin-rw|db:postgres|env:read:[A-Z][A-Z0-9_]{0,63})$"
       }
     },
     "limits": {

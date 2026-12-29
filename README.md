@@ -71,6 +71,22 @@ chmod +x ./scripts/test-plugins.sh
 VARIANT=all ./scripts/test-plugins.sh
 ```
 
+### 5. PostgreSQL Full-CRUD & Benchmark Plugin Ecosystem (Phase 1)
+
+Manage and benchmark a single shared `postgres:17-alpine` container across SERVANT runtimes via `pg-manager` plugins (`db:postgres` permission, 3-tier `readonly` / `operator` / `pg-admin` roles, `confirm` guards on destructive routes):
+
+```bash
+# Start shared PostgreSQL 17 with idempotent 3-tier roles (servant_ro, servant_rw, servant_admin)
+docker compose -f docker-compose.postgres.yml up -d
+
+# Run Node & Python unit/security suites locally
+node --test templates/plugins/pg-manager-node/pg-core.test.mjs
+python3 -m unittest templates/plugins/pg-manager-python/test_pg_core.py
+
+# Run cross-language HTTP benchmark harness against active servers
+./scripts/bench-postgres.sh
+```
+
 ## Documentation Index
 
 - [V3.0 Language & Architecture Guide (Companion vs. Embedded vs. Plugins)](./docs/V3_LANGUAGE_AND_ARCHITECTURE_GUIDE.md)
@@ -78,6 +94,7 @@ VARIANT=all ./scripts/test-plugins.sh
 - [MCP Ecosystem Specification (V2.5 & V3.0 Companion)](./docs/MCP_ECOSYSTEM.md)
 - [IONOS VPS & Cloud-Init Setup Guide (Ubuntu 26.04 + Docker)](./docs/VPS_CLOUD_INIT.md)
 - [V2.2 Final Release Checklist & V2.3 Backlog](./docs/RELEASE_V2.2.md)
+- [PostgreSQL Full-CRUD & Benchmark Plugin Plan](./docs/PG_PLUGIN_ECOSYSTEM_PLAN.md)
 - [Common Framework & Dynamic ZIP Plugin Ecosystem](./docs/PLUGIN_ECOSYSTEM.md)
 - [Agile Implementation Plan (AI Studio Optimized)](./docs/AGILE_PLAN.md)
 - [Architecture Decisions & Recommendations (Pros/Cons)](./docs/ARCHITECTURE_DECISIONS.md)

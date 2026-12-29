@@ -16,6 +16,8 @@ const STRIPPED_HEADERS = new Set([
   'proxy-authorization',
   'x-admin-token',
   'x-forwarded-authorization',
+  'x-servant-mcp-role',
+  'x-servant-confirm',
 ]);
 
 const ALLOWED_INVOKE_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']);
@@ -151,25 +153,27 @@ function buildToolName(pluginId, routePath, method, usedNames) {
   return candidate;
 }
 
-function routeAnnotations(routeMethod, explicitReadOnly) {
+const ROLE_RANK = Object.freeze({ readonly: 0, operator: 1, 'pg-admin': 2 });
+
+function routeAnnotations(routeMethod, explicitReadOnly, explicitDestructive) {
   if (typeof explicitReadOnly === 'boolean') {
     return {
       readOnlyHint: explicitReadOnly,
-      destructiveHint: !explicitReadOnly && routeMethod === 'DELETE',
+      destructiveHint: typeof explicitDestructive === 'boolean' ? explicitDestructive : !explicitReadOnly && routeMethod === 'DELETE',
       idempotentHint: explicitReadOnly || routeMethod === 'PUT' || routeMethod === 'DELETE',
       openWorldHint: false,
     };
   }
   if (READONLY_METHODS.has(routeMethod)) {
-    return { ...READONLY_ANNOTATIONS };
+    return { ...READONLY_ANNOTATIONS, destructiveHint: explicitDestructive === true };
   }
   if (routeMethod === 'DELETE') {
     return { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false };
   }
   if (routeMethod === 'PUT') {
-    return { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+    return { readOnlyHint: false, destructiveHint: explicitDestructive === true, idempotentHint: true, openWorldHint: false };
   }
-  return { ...MUTATING_ANNOTATIONS };
+  return { ...MUTATING_ANNOTATIONS, destructiveHint: explicitDestructive === true };
 }
 
 function extractPathParamNames(routePath) {
@@ -213,7 +217,14 @@ function buildDynamicPluginTools(plugins) {
       const routeMethod = String(route.method || 'ALL').toUpperCase();
       const toolName = buildToolName(plugin.id, route.path, routeMethod, usedNames);
       const paramNames = extractPathParamNames(route.path);
-      const annotations = routeAnnotations(routeMethod, route.readOnly);
+      const annotations = routeAnnotations(routeMethod, route.readOnly, route.destructive);
+      const minRole =
+        typeof route.minRole === 'string' && Object.prototype.hasOwnProperty.call(ROLE_RANK, route.minRole)
+          ? route.minRole
+          : annotations.readOnlyHint
+            ? 'readonly'
+            : 'operator';
+      const requiresConfirm = route.requiresConfirm === true;
 
       const properties = {
         query: {
@@ -232,6 +243,12 @@ function buildDynamicPluginTools(plugins) {
         },
       };
 
+      if (requiresConfirm) {
+        properties.confirm = {
+          type: 'string',
+          description: 'Exact target identifier (or "EXECUTE" for raw SQL) required to confirm this destructive action.',
+        };
+      }
       if (routeMethod === 'ALL') {
         properties.method = {
           type: 'string',
@@ -252,10 +269,11 @@ function buildDynamicPluginTools(plugins) {
         };
       }
 
+      const roleSuffix = minRole !== 'readonly' ? ` [role: ${minRole}]` : '';
       const routeDesc =
         typeof route.description === 'string' && route.description.trim()
-          ? `${route.description.trim()} (${routeMethod} ${route.path} on plugin "${plugin.id}")`
-          : `Invoke active plugin "${plugin.id}" route ${routeMethod} ${route.path}.`;
+          ? `${route.description.trim()}${roleSuffix} (${routeMethod} ${route.path} on plugin "${plugin.id}")`
+          : `Invoke active plugin "${plugin.id}" route ${routeMethod} ${route.path}.${roleSuffix}`;
 
       const toolDef = {
         name: toolName,
@@ -277,6 +295,8 @@ function buildDynamicPluginTools(plugins) {
         routeMethod,
         routePath: route.path,
         readOnly: annotations.readOnlyHint,
+        minRole,
+        requiresConfirm,
         tool: toolDef,
       });
     }
@@ -524,6 +544,7 @@ export function createMcpHandler(options = {}) {
     getMcpToken = () => process.env.MCP_TOKEN,
     getMcpTokenPrevious = () => process.env.MCP_TOKEN_PREVIOUS,
     getMcpReadonlyToken = () => process.env.MCP_READONLY_TOKEN,
+    getPgAdminToken = () => process.env.PG_ADMIN_TOKEN,
     getAllowedOrigins = () => process.env.MCP_ALLOWED_ORIGINS,
   } = options;
 
@@ -557,7 +578,8 @@ export function createMcpHandler(options = {}) {
     const primary = String(getMcpToken() ?? '').trim();
     const previous = String(getMcpTokenPrevious() ?? '').trim();
     const readonly = String(getMcpReadonlyToken() ?? '').trim();
-    if (!primary && !readonly) {
+    const pgAdmin = String(getPgAdminToken() ?? '').trim();
+    if (!primary && !readonly && !pgAdmin) {
       return {
         error: {
           status: 503,
@@ -576,14 +598,17 @@ export function createMcpHandler(options = {}) {
       };
     }
     const provided = authHeader.slice('Bearer '.length).trim();
+    if (pgAdmin && constantTimeEqual(pgAdmin, provided)) {
+      return { auth: { role: 'pg-admin', readOnly: false, rotationSlot: 'pg-admin', rank: ROLE_RANK['pg-admin'] } };
+    }
     if (primary && constantTimeEqual(primary, provided)) {
-      return { auth: { role: 'operator', readOnly: false, rotationSlot: 'current' } };
+      return { auth: { role: 'operator', readOnly: false, rotationSlot: 'current', rank: ROLE_RANK.operator } };
     }
     if (previous && constantTimeEqual(previous, provided)) {
-      return { auth: { role: 'operator', readOnly: false, rotationSlot: 'previous' } };
+      return { auth: { role: 'operator', readOnly: false, rotationSlot: 'previous', rank: ROLE_RANK.operator } };
     }
     if (readonly && constantTimeEqual(readonly, provided)) {
-      return { auth: { role: 'readonly', readOnly: true, rotationSlot: 'readonly' } };
+      return { auth: { role: 'readonly', readOnly: true, rotationSlot: 'readonly', rank: ROLE_RANK.readonly } };
     }
     return {
       error: {
@@ -599,11 +624,16 @@ export function createMcpHandler(options = {}) {
       runtime,
       tier,
       role: auth.role,
+      roleRank: auth.rank,
       readOnly: auth.readOnly,
       rotationSlot: auth.rotationSlot,
       mcpVersion: MCP_SERVER_VERSION,
       protocolVersion: MCP_PROTOCOL_REVISION,
-      allowedToolsScope: auth.readOnly ? 'read-only core and plugin tools' : 'all core and active plugin tools',
+      allowedToolsScope: auth.readOnly
+        ? 'read-only core and plugin tools'
+        : auth.role === 'pg-admin'
+          ? 'all core, operator, and pg-admin plugin tools'
+          : 'core and operator plugin tools (excludes pg-admin)',
     };
   }
 
@@ -1097,6 +1127,25 @@ export function createMcpHandler(options = {}) {
             body: jsonRpcError(id, -32004, 'Read-only MCP token cannot invoke mutating plugin tools', 'READ_ONLY_TOKEN'),
           };
         }
+        const requiredRank = ROLE_RANK[match.minRole] ?? ROLE_RANK.operator;
+        if ((auth.rank ?? ROLE_RANK.readonly) < requiredRank) {
+          totalErrors += 1;
+          recordEvent({ event: 'role_denied', tool: toolName, method: dispatchMethod, status: 403, durationMs: performance.now() - startMs, role: auth.role });
+          return {
+            status: 200,
+            headers: baseResponseHeaders(),
+            body: jsonRpcError(id, -32004, `Role "${auth.role}" cannot invoke tool requiring "${match.minRole}"`, 'INSUFFICIENT_ROLE'),
+          };
+        }
+        if (match.requiresConfirm && args.dry_run !== true && (typeof args.confirm !== 'string' || !args.confirm.trim())) {
+          totalErrors += 1;
+          recordEvent({ event: 'confirm_required', tool: toolName, method: dispatchMethod, status: 200, durationMs: performance.now() - startMs, role: auth.role });
+          return {
+            status: 200,
+            headers: baseResponseHeaders(),
+            body: jsonRpcError(id, -32602, 'Destructive tool requires explicit confirm string (or dry_run: true)', 'CONFIRMATION_REQUIRED'),
+          };
+        }
 
         const targetPath = materializeRoutePath(match.routePath, args.pathParams);
         if (targetPath.includes('..')) {
@@ -1121,6 +1170,8 @@ export function createMcpHandler(options = {}) {
                 pluginActive: true,
                 wouldInvoke: { pluginId: match.pluginId, method: dispatchMethod, path: targetPath, query },
                 role: auth.role,
+                minRole: match.minRole,
+                requiresConfirm: match.requiresConfirm,
                 readOnly: auth.readOnly,
               })
             ),
@@ -1128,11 +1179,16 @@ export function createMcpHandler(options = {}) {
         }
 
         try {
+          const pluginHeaders = sanitizeHeaders(headers);
+          pluginHeaders['x-servant-mcp-role'] = auth.role;
+          if (typeof args.confirm === 'string') {
+            pluginHeaders['x-servant-confirm'] = args.confirm;
+          }
           const dispatched = await pluginManager.dispatch(match.pluginId, {
             method: dispatchMethod,
             path: targetPath,
             query,
-            headers: sanitizeHeaders(headers),
+            headers: pluginHeaders,
             body: args.body ?? null,
           });
           const respStatus = dispatched.status ?? 200;

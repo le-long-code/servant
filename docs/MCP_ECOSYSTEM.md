@@ -9,11 +9,12 @@ Every SERVANT server template (all 4 stdlib servers and all 5 production servers
 - **Scoped & Rotating Fail-Closed Authentication**: MCP tokens are strictly separate from `ADMIN_TOKEN`.
   - `MCP_TOKEN` — Primary operator token (`role: "operator"`, `rotationSlot: "current"`).
   - `MCP_TOKEN_PREVIOUS` — Optional previous operator token for zero-downtime rotation (`role: "operator"`, `rotationSlot: "previous"`).
-  - `MCP_READONLY_TOKEN` — Optional read-only token (`role: "readonly"`, `rotationSlot: "readonly"`). Allows read/inspect/`dry_run` operations and `GET`/`HEAD`/`OPTIONS` dispatches; blocks mutating methods with JSON-RPC `-32004` (`READ_ONLY_TOKEN`).
-  - If both `MCP_TOKEN` and `MCP_READONLY_TOKEN` are unset or empty, `POST /mcp` fails closed with HTTP `503` (`MCP_TOKEN_UNCONFIGURED`). Missing or invalid Bearer tokens return HTTP `401` (`UNAUTHORIZED`) via constant-time comparison.
+  - `MCP_READONLY_TOKEN` — Optional read-only token (`role: "readonly"`, `roleRank: 0`, `rotationSlot: "readonly"`). Allows read/inspect/`dry_run` operations and `GET`/`HEAD`/`OPTIONS` dispatches; blocks mutating methods with JSON-RPC `-32004` (`READ_ONLY_TOKEN`).
+  - `PG_ADMIN_TOKEN` — Optional cluster-admin token (`role: "pg-admin"`, `roleRank: 2`, `rotationSlot: "pg-admin"`). Required for plugin routes declaring `"minRole": "pg-admin"` (e.g., PostgreSQL DB/schema/role/grant CRUD and bounded `/sql`). Leave unset to disable `pg-admin` routes completely.
+  - If all MCP tokens (`MCP_TOKEN`, `MCP_READONLY_TOKEN`, and `PG_ADMIN_TOKEN`) are unset or empty, `POST /mcp` fails closed with HTTP `503` (`MCP_TOKEN_UNCONFIGURED`). Missing or invalid Bearer tokens return HTTP `401` (`UNAUTHORIZED`) via constant-time comparison.
 - **DNS Rebinding Guard**: Non-empty browser `Origin` headers must match an entry in the comma-separated `MCP_ALLOWED_ORIGINS` allowlist; otherwise `POST /mcp` returns HTTP `403` (`ORIGIN_NOT_ALLOWED`). Empty `Origin` headers are allowed for CLI and server-to-server MCP clients.
 - **Least Privilege & Tool Annotations**: Plugin upload, activation, deactivation, and uninstall routes remain exclusively on `/admin/plugins/*` behind `ADMIN_TOKEN`. Every MCP tool emits `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) so agents can gate confirmations accurately.
-- **Credential Header Stripping**: Before invoking any active V2.2 plugin handler through MCP, the host strips `authorization`, `cookie`, `proxy-authorization`, `x-admin-token`, and `x-forwarded-authorization`.
+- **Credential & Role Header Stripping**: Before invoking any active V2.2 plugin handler through MCP, the host strips caller-supplied `authorization`, `cookie`, `proxy-authorization`, `x-admin-token`, `x-forwarded-authorization`, `x-servant-mcp-role`, and `x-servant-confirm` so clients cannot spoof elevated roles via `servant_invoke_plugin`. The host then injects the authenticated `x-servant-mcp-role` (and validated `x-servant-confirm` when provided).
 
 ## HTTP Contract (`POST /mcp`)
 
@@ -34,12 +35,14 @@ Every SERVANT server template (all 4 stdlib servers and all 5 production servers
 | `401` | `-32001` | `UNAUTHORIZED` | Missing or invalid `Authorization: Bearer <token>` |
 | `403` | `-32002` | `ORIGIN_NOT_ALLOWED` | Disallowed browser `Origin` header |
 | `200` | `-32004` | `READ_ONLY_TOKEN` | Read-only token attempted a mutating tool or HTTP method |
+| `200` | `-32004` | `INSUFFICIENT_ROLE` | Caller token role rank is below the route's declared `minRole` (e.g., `operator` calling `pg-admin`) |
 | `405` | `-32600` | `METHOD_NOT_ALLOWED` | Non-`POST` request to `/mcp` (`Allow: POST`) |
 | `413` | `-32600` | `PAYLOAD_TOO_LARGE` | Request body exceeds `1 MiB` |
 | `400` | `-32700` | `PARSE_ERROR` | Malformed JSON payload |
 | `400` | `-32600` | `INVALID_REQUEST` | Missing `jsonrpc: "2.0"`, missing `method`, or batch array |
 | `200` | `-32601` | `METHOD_NOT_FOUND` | Unsupported JSON-RPC method |
 | `200` | `-32602` | `INVALID_PARAMS` | Invalid arguments, unknown tool/resource, or header mismatch |
+| `200` | `-32602` | `CONFIRMATION_REQUIRED` | Route declares `requiresConfirm: true` and caller omitted `confirm` (when `dry_run !== true`) |
 
 ## Supported JSON-RPC Methods
 
@@ -73,6 +76,9 @@ For every plugin in `registry.json` with `status === "active"`:
 - Each declared route in `manifest.json` accepts `{ method, path }` plus optional V2.5 metadata:
   - `description` (string, max 240 chars) — prepended to the tool description in `tools/list`.
   - `readOnly` (boolean) — overrides default HTTP-method `readOnlyHint` derivation (`GET`/`HEAD`/`OPTIONS` = read-only, `PUT` = idempotent, `DELETE` = destructive + idempotent, `POST`/`PATCH`/`ALL` = mutating).
+  - `minRole` (`"readonly"` | `"operator"` | `"pg-admin"`) — enforces minimum caller token rank (implemented in Node, Fastify, Python, FastAPI; Go & PHP queued in Phase 2).
+  - `destructive` (boolean) — explicit override for `annotations.destructiveHint`.
+  - `requiresConfirm` (boolean) — requires non-empty `confirm` argument when `dry_run !== true`, forwarded to the plugin via `x-servant-confirm`.
   - `inputSchema` (JSON object) — defines the `body` schema for the generated tool.
   - `outputSchema` (JSON object) — surfaced directly as `tool.outputSchema` in `tools/list`.
 - Tool naming: `plugin_<pluginSlug>_<routeSlug>` (truncated cleanly to 64 characters; appends `_<method>` on collision).

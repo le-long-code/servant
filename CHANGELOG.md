@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.1.0] - 2026-12-29
+
+### Added & Changed
+- **PostgreSQL Full-CRUD & Benchmark Plugin Ecosystem — Phase 1 (`docs/PG_PLUGIN_ECOSYSTEM_PLAN.md`, `docs/db-contract/pg-manager-contract.json`)**:
+  - **Shared PostgreSQL 17 Stack**: Added `docker-compose.postgres.yml` (`postgres:17-alpine`, `512M` cap, `statement_timeout = 2000ms`), idempotent 3-tier bootstrap `scripts/postgres-init/01-init-roles.sh` (`servant_ro`, `servant_rw`, `servant_admin`, seeded `bench.items`), and HTTP benchmark harness `scripts/bench-postgres.sh`.
+  - **In-Place Plugin Schema & 3-Tier MCP Upgrade (Node, Fastify, Python, FastAPI)**: Added `db:postgres` permission and route-level `minRole`, `destructive`, and `requiresConfirm` metadata to `docs/plugin-contract/manifest.schema.json` and plugin validators; added `PG_ADMIN_TOKEN` (`pg-admin` rank `2`), `-32004 / INSUFFICIENT_ROLE`, `-32602 / CONFIRMATION_REQUIRED`, `x-servant-mcp-role`/`x-servant-confirm` forwarding, and inbound spoofing header stripping (`STRIPPED_HEADERS`).
+  - **Node.js & Python `pg-manager` Plugins (31/31 route parity)**: Added `templates/plugins/pg-manager-node/` and `templates/plugins/pg-manager-python/` with real SHA-256 `manifest.json` digests, strict identifier quoting, protected system DB/schema/role lists, password/DSN redaction, bounded `/sql`, and 5 standardized `/bench/*` routes.
+
 ## [3.0.0] - 2026-12-29
 
 ### Added
