@@ -7,11 +7,47 @@ import { Unzip, UnzipInflate } from 'fflate';
 export const HOST_RUNTIME = 'node-26';
 
 export const PLUGIN_SECURITY_LIMITS = Object.freeze({
-  MAX_PLUGIN_ZIP_BYTES: 5 * 1024 * 1024, // 5 MiB
-  MAX_PLUGIN_UNCOMPRESSED_BYTES: 25 * 1024 * 1024, // 25 MiB
+  MAX_PLUGIN_ZIP_BYTES: 5 * 1024 * 1024, // 5 MiB default
+  MAX_PLUGIN_UNCOMPRESSED_BYTES: 25 * 1024 * 1024, // 25 MiB default
   MAX_PLUGIN_ENTRY_COUNT: 200,
   MAX_PLUGIN_COMPRESSION_RATIO: 100,
 });
+
+export const PLUGIN_LIMIT_CEILINGS = Object.freeze({
+  MAX_PLUGIN_ZIP_BYTES: 25 * 1024 * 1024, // 25 MiB hard ceiling (use assetPacks for 100 MiB+)
+  MAX_PLUGIN_UNCOMPRESSED_BYTES: 100 * 1024 * 1024, // 100 MiB hard ceiling
+  MAX_PLUGIN_ENTRY_COUNT: 500,
+});
+
+function parseBoundedIntEnv(raw, fallback, min, max) {
+  const parsed = Number.parseInt(String(raw ?? '').trim(), 10);
+  if (!Number.isFinite(parsed) || parsed < min) return fallback;
+  return Math.min(parsed, max);
+}
+
+export function resolvePluginLimits(env = process.env) {
+  return Object.freeze({
+    MAX_PLUGIN_ZIP_BYTES: parseBoundedIntEnv(
+      env?.MAX_PLUGIN_ZIP_BYTES,
+      PLUGIN_SECURITY_LIMITS.MAX_PLUGIN_ZIP_BYTES,
+      64 * 1024,
+      PLUGIN_LIMIT_CEILINGS.MAX_PLUGIN_ZIP_BYTES
+    ),
+    MAX_PLUGIN_UNCOMPRESSED_BYTES: parseBoundedIntEnv(
+      env?.MAX_PLUGIN_UNCOMPRESSED_BYTES,
+      PLUGIN_SECURITY_LIMITS.MAX_PLUGIN_UNCOMPRESSED_BYTES,
+      256 * 1024,
+      PLUGIN_LIMIT_CEILINGS.MAX_PLUGIN_UNCOMPRESSED_BYTES
+    ),
+    MAX_PLUGIN_ENTRY_COUNT: parseBoundedIntEnv(
+      env?.MAX_PLUGIN_ENTRY_COUNT,
+      PLUGIN_SECURITY_LIMITS.MAX_PLUGIN_ENTRY_COUNT,
+      1,
+      PLUGIN_LIMIT_CEILINGS.MAX_PLUGIN_ENTRY_COUNT
+    ),
+    MAX_PLUGIN_COMPRESSION_RATIO: PLUGIN_SECURITY_LIMITS.MAX_PLUGIN_COMPRESSION_RATIO,
+  });
+}
 
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9-]{1,48}$/;
 const SEMVER_RE =
@@ -19,6 +55,9 @@ const SEMVER_RE =
 const ENTRY_RE = /^(?![/\\])(?!.*\.\.)(?![A-Za-z]:)[a-zA-Z0-9._/-]+\.(mjs|py|wasm|php)$/;
 const ROUTE_PATH_RE = /^\/(?!.*\.\.)[a-zA-Z0-9/_.:*-]*$/;
 const PERMISSION_RE = /^(http:outbound|storage:plugin-rw|db:postgres|env:read:[A-Z][A-Z0-9_]{0,63})$/;
+const ASSET_SOURCE_RE = /^(https:\/\/|agent-hub:\/\/)[^\s@#]+$/;
+const ASSET_MOUNT_RE = /^(?!\/)(?!.*\.\.)[a-zA-Z0-9._/-]+$/;
+const MAX_ASSET_PACK_BYTES = 536870912; // 512 MiB
 const ALLOWED_MIN_ROLES = new Set(['readonly', 'operator', 'pg-admin']);
 const SHA256_RE = /^[a-f0-9]{64}$/;
 
@@ -130,6 +169,7 @@ export function validateManifest(input) {
     'routes',
     'permissions',
     'limits',
+    'assetPacks',
     'checksumSha256',
   ]);
   for (const key of Object.keys(input)) {
@@ -238,6 +278,58 @@ export function validateManifest(input) {
       }
     }
   }
+  if (input.assetPacks !== undefined) {
+    if (!Array.isArray(input.assetPacks) || input.assetPacks.length > 16) {
+      errors.push('assetPacks must be an array (max 16)');
+    } else {
+      const seenPackIds = new Set();
+      input.assetPacks.forEach((pack, idx) => {
+        if (!pack || typeof pack !== 'object' || Array.isArray(pack)) {
+          errors.push(`assetPacks[${idx}] must be an object`);
+          return;
+        }
+        for (const k of Object.keys(pack)) {
+          if (!['id', 'source', 'sha256', 'sizeBytes', 'mountPath', 'required', 'description'].includes(k)) {
+            errors.push(`assetPacks[${idx}] has unexpected property: ${k}`);
+          }
+        }
+        if (typeof pack.id !== 'string' || !PLUGIN_ID_RE.test(pack.id) || seenPackIds.has(pack.id)) {
+          errors.push(`assetPacks[${idx}].id is invalid or duplicate`);
+        } else {
+          seenPackIds.add(pack.id);
+        }
+        if (
+          typeof pack.source !== 'string' ||
+          pack.source.length < 10 ||
+          pack.source.length > 512 ||
+          !ASSET_SOURCE_RE.test(pack.source)
+        ) {
+          errors.push(`assetPacks[${idx}].source must be https:// or agent-hub:// without credentials`);
+        }
+        if (typeof pack.sha256 !== 'string' || !SHA256_RE.test(pack.sha256)) {
+          errors.push(`assetPacks[${idx}].sha256 must be a 64-char lowercase hex string`);
+        }
+        if (
+          pack.sizeBytes !== undefined &&
+          (!Number.isInteger(pack.sizeBytes) || pack.sizeBytes < 1 || pack.sizeBytes > MAX_ASSET_PACK_BYTES)
+        ) {
+          errors.push(`assetPacks[${idx}].sizeBytes must be integer 1..${MAX_ASSET_PACK_BYTES}`);
+        }
+        if (
+          pack.mountPath !== undefined &&
+          (typeof pack.mountPath !== 'string' || pack.mountPath.length > 128 || !ASSET_MOUNT_RE.test(pack.mountPath))
+        ) {
+          errors.push(`assetPacks[${idx}].mountPath must be a safe relative POSIX path`);
+        }
+        if (pack.required !== undefined && typeof pack.required !== 'boolean') {
+          errors.push(`assetPacks[${idx}].required must be a boolean`);
+        }
+        if (pack.description !== undefined && (typeof pack.description !== 'string' || pack.description.length > 240)) {
+          errors.push(`assetPacks[${idx}].description must be a string <= 240 chars`);
+        }
+      });
+    }
+  }
   if (typeof input.checksumSha256 !== 'string' || !SHA256_RE.test(input.checksumSha256)) {
     errors.push('checksumSha256 must be a 64-char lowercase hex string');
   }
@@ -249,11 +341,12 @@ function inspectZipCentralDirectory(zipBuffer) {
   if (!Buffer.isBuffer(zipBuffer) || zipBuffer.length < 22) {
     throw new PluginHttpError(400, 'INVALID_ARCHIVE', 'Uploaded payload is not a valid ZIP archive');
   }
-  if (zipBuffer.length > PLUGIN_SECURITY_LIMITS.MAX_PLUGIN_ZIP_BYTES) {
+  const limits = resolvePluginLimits();
+  if (zipBuffer.length > limits.MAX_PLUGIN_ZIP_BYTES) {
     throw new PluginHttpError(
       413,
       'ARCHIVE_TOO_LARGE',
-      `Archive exceeds ${PLUGIN_SECURITY_LIMITS.MAX_PLUGIN_ZIP_BYTES} byte limit`
+      `Archive exceeds ${limits.MAX_PLUGIN_ZIP_BYTES} byte limit`
     );
   }
 
@@ -281,11 +374,11 @@ function inspectZipCentralDirectory(zipBuffer) {
   if (diskNumber !== 0 || centralDisk !== 0 || centralOffset + centralSize > eocdOffset) {
     throw new PluginHttpError(400, 'INVALID_ARCHIVE', 'Corrupt or unsupported multi-disk ZIP central directory');
   }
-  if (entryCount > PLUGIN_SECURITY_LIMITS.MAX_PLUGIN_ENTRY_COUNT) {
+  if (entryCount > limits.MAX_PLUGIN_ENTRY_COUNT) {
     throw new PluginHttpError(
       413,
       'ARCHIVE_TOO_LARGE',
-      `Archive contains ${entryCount} entries, exceeding cap of ${PLUGIN_SECURITY_LIMITS.MAX_PLUGIN_ENTRY_COUNT}`
+      `Archive contains ${entryCount} entries, exceeding cap of ${limits.MAX_PLUGIN_ENTRY_COUNT}`
     );
   }
 
@@ -321,11 +414,11 @@ function inspectZipCentralDirectory(zipBuffer) {
     totalDeclaredUncompressed += uncompressedSize;
     totalDeclaredCompressed += compressedSize;
 
-    if (totalDeclaredUncompressed > PLUGIN_SECURITY_LIMITS.MAX_PLUGIN_UNCOMPRESSED_BYTES) {
+    if (totalDeclaredUncompressed > limits.MAX_PLUGIN_UNCOMPRESSED_BYTES) {
       throw new PluginHttpError(
         413,
         'ZIP_BOMB_DETECTED',
-        `Archive exceeds ${PLUGIN_SECURITY_LIMITS.MAX_PLUGIN_UNCOMPRESSED_BYTES} uncompressed byte limit`
+        `Archive exceeds ${limits.MAX_PLUGIN_UNCOMPRESSED_BYTES} uncompressed byte limit`
       );
     }
     if (
@@ -351,6 +444,7 @@ function inspectZipCentralDirectory(zipBuffer) {
 export function extractZipSafely(zipBuffer) {
   inspectZipCentralDirectory(zipBuffer);
 
+  const limits = resolvePluginLimits();
   const files = new Map();
   let totalUncompressed = 0;
   let entryCount = 0;
@@ -361,11 +455,11 @@ export function extractZipSafely(zipBuffer) {
     if (file.name.endsWith('/')) return;
 
     entryCount += 1;
-    if (entryCount > PLUGIN_SECURITY_LIMITS.MAX_PLUGIN_ENTRY_COUNT) {
+    if (entryCount > limits.MAX_PLUGIN_ENTRY_COUNT) {
       streamError = new PluginHttpError(
         413,
         'ARCHIVE_TOO_LARGE',
-        `Archive exceeds maximum entry count of ${PLUGIN_SECURITY_LIMITS.MAX_PLUGIN_ENTRY_COUNT}`
+        `Archive exceeds maximum entry count of ${limits.MAX_PLUGIN_ENTRY_COUNT}`
       );
       return;
     }
@@ -384,11 +478,11 @@ export function extractZipSafely(zipBuffer) {
         return;
       }
       totalUncompressed += data.length;
-      if (totalUncompressed > PLUGIN_SECURITY_LIMITS.MAX_PLUGIN_UNCOMPRESSED_BYTES) {
+      if (totalUncompressed > limits.MAX_PLUGIN_UNCOMPRESSED_BYTES) {
         streamError = new PluginHttpError(
           413,
           'ZIP_BOMB_DETECTED',
-          `Archive exceeds ${PLUGIN_SECURITY_LIMITS.MAX_PLUGIN_UNCOMPRESSED_BYTES} uncompressed byte limit`
+          `Archive exceeds ${limits.MAX_PLUGIN_UNCOMPRESSED_BYTES} uncompressed byte limit`
         );
         return;
       }
@@ -449,21 +543,23 @@ export async function extractZipBufferFromRequest(contentTypeHeader, rawBody) {
       throw new PluginHttpError(400, 'INVALID_ARCHIVE', 'Multipart upload requires a binary "file" field');
     }
     const arrBuf = await fileField.arrayBuffer();
-    if (arrBuf.byteLength > PLUGIN_SECURITY_LIMITS.MAX_PLUGIN_ZIP_BYTES) {
+    const limits = resolvePluginLimits();
+    if (arrBuf.byteLength > limits.MAX_PLUGIN_ZIP_BYTES) {
       throw new PluginHttpError(
         413,
         'ARCHIVE_TOO_LARGE',
-        `Archive exceeds ${PLUGIN_SECURITY_LIMITS.MAX_PLUGIN_ZIP_BYTES} byte limit`
+        `Archive exceeds ${limits.MAX_PLUGIN_ZIP_BYTES} byte limit`
       );
     }
     return Buffer.from(arrBuf);
   }
 
-  if (rawBody.length > PLUGIN_SECURITY_LIMITS.MAX_PLUGIN_ZIP_BYTES) {
+  const limits = resolvePluginLimits();
+  if (rawBody.length > limits.MAX_PLUGIN_ZIP_BYTES) {
     throw new PluginHttpError(
       413,
       'ARCHIVE_TOO_LARGE',
-      `Archive exceeds ${PLUGIN_SECURITY_LIMITS.MAX_PLUGIN_ZIP_BYTES} byte limit`
+      `Archive exceeds ${limits.MAX_PLUGIN_ZIP_BYTES} byte limit`
     );
   }
   return rawBody;

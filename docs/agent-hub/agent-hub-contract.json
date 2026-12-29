@@ -12,15 +12,15 @@
   "vfs": {
     "layout": "content-addressed-blobs-plus-zip-packs",
     "blobShardDepth": 2,
-    "maxFileBytes": 52428800,
-    "defaultWorkspaceQuotaBytes": 262144000,
+    "maxFileBytes": 104857600,
+    "defaultWorkspaceQuotaBytes": 524288000,
     "signedUrlDefaultTtlSeconds": 300,
     "storeMediaExtensions": [".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".mp4", ".webm", ".mov", ".mp3", ".ogg", ".wav", ".flac", ".pdf", ".zip", ".gz"]
   },
   "zipLimits": {
-    "maxEntries": 500,
-    "maxEntryBytes": 52428800,
-    "maxTotalUncompressedBytes": 104857600,
+    "maxEntries": 1000,
+    "maxEntryBytes": 104857600,
+    "maxTotalUncompressedBytes": 262144000,
     "maxCompressionRatio": 100
   },
   "tools": [

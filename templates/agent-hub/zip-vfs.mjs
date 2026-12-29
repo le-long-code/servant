@@ -4,9 +4,9 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 
 export const DEFAULT_ZIP_LIMITS = Object.freeze({
-  maxEntries: 500,
-  maxEntryBytes: 50 * 1024 * 1024, // 50 MiB
-  maxTotalUncompressedBytes: 100 * 1024 * 1024, // 100 MiB
+  maxEntries: 1000,
+  maxEntryBytes: 100 * 1024 * 1024, // 100 MiB
+  maxTotalUncompressedBytes: 250 * 1024 * 1024, // 250 MiB
   maxCompressionRatio: 100,
 });
 

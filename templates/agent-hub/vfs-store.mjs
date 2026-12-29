@@ -13,8 +13,24 @@ import {
   sha256Hex,
 } from './zip-vfs.mjs';
 
-export const DEFAULT_MAX_FILE_BYTES = 50 * 1024 * 1024; // 50 MiB
-export const DEFAULT_WORKSPACE_QUOTA_BYTES = 250 * 1024 * 1024; // 250 MiB
+function resolvePositiveIntEnv(raw, fallback, min, max) {
+  const parsed = Number.parseInt(String(raw ?? '').trim(), 10);
+  if (!Number.isFinite(parsed) || parsed < min) return fallback;
+  return Math.min(parsed, max);
+}
+
+export const DEFAULT_MAX_FILE_BYTES = resolvePositiveIntEnv(
+  process.env.VFS_MAX_FILE_BYTES,
+  100 * 1024 * 1024, // 100 MiB
+  1024 * 1024,
+  512 * 1024 * 1024
+);
+export const DEFAULT_WORKSPACE_QUOTA_BYTES = resolvePositiveIntEnv(
+  process.env.VFS_WORKSPACE_QUOTA_BYTES,
+  500 * 1024 * 1024, // 500 MiB
+  5 * 1024 * 1024,
+  10 * 1024 * 1024 * 1024
+);
 export const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 export const PACK_ID_RE = /^[a-z0-9][a-z0-9-]{1,48}$/;
 export const WORKSPACE_RE = /^[a-z0-9][a-z0-9_-]{0,48}$/;

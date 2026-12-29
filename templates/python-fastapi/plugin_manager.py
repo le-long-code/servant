@@ -31,11 +31,53 @@ from typing import Any, Callable, Iterator
 HOST_RUNTIME = "python-3.15"
 
 PLUGIN_SECURITY_LIMITS = {
-    "MAX_PLUGIN_ZIP_BYTES": 5 * 1024 * 1024,  # 5 MiB
-    "MAX_PLUGIN_UNCOMPRESSED_BYTES": 25 * 1024 * 1024,  # 25 MiB
+    "MAX_PLUGIN_ZIP_BYTES": 5 * 1024 * 1024,  # 5 MiB default
+    "MAX_PLUGIN_UNCOMPRESSED_BYTES": 25 * 1024 * 1024,  # 25 MiB default
     "MAX_PLUGIN_ENTRY_COUNT": 200,
     "MAX_PLUGIN_COMPRESSION_RATIO": 100,
 }
+
+PLUGIN_LIMIT_CEILINGS = {
+    "MAX_PLUGIN_ZIP_BYTES": 25 * 1024 * 1024,  # 25 MiB hard ceiling (use assetPacks for 100 MiB+)
+    "MAX_PLUGIN_UNCOMPRESSED_BYTES": 100 * 1024 * 1024,  # 100 MiB hard ceiling
+    "MAX_PLUGIN_ENTRY_COUNT": 500,
+}
+
+
+def _parse_bounded_int_env(raw: Any, fallback: int, minimum: int, maximum: int) -> int:
+    try:
+        parsed = int(str(raw or "").strip())
+    except ValueError:
+        return fallback
+    if parsed < minimum:
+        return fallback
+    return min(parsed, maximum)
+
+
+def resolve_plugin_limits(env: dict[str, str] | None = None) -> dict[str, int]:
+    source = os.environ if env is None else env
+    return {
+        "MAX_PLUGIN_ZIP_BYTES": _parse_bounded_int_env(
+            source.get("MAX_PLUGIN_ZIP_BYTES"),
+            PLUGIN_SECURITY_LIMITS["MAX_PLUGIN_ZIP_BYTES"],
+            64 * 1024,
+            PLUGIN_LIMIT_CEILINGS["MAX_PLUGIN_ZIP_BYTES"],
+        ),
+        "MAX_PLUGIN_UNCOMPRESSED_BYTES": _parse_bounded_int_env(
+            source.get("MAX_PLUGIN_UNCOMPRESSED_BYTES"),
+            PLUGIN_SECURITY_LIMITS["MAX_PLUGIN_UNCOMPRESSED_BYTES"],
+            256 * 1024,
+            PLUGIN_LIMIT_CEILINGS["MAX_PLUGIN_UNCOMPRESSED_BYTES"],
+        ),
+        "MAX_PLUGIN_ENTRY_COUNT": _parse_bounded_int_env(
+            source.get("MAX_PLUGIN_ENTRY_COUNT"),
+            PLUGIN_SECURITY_LIMITS["MAX_PLUGIN_ENTRY_COUNT"],
+            1,
+            PLUGIN_LIMIT_CEILINGS["MAX_PLUGIN_ENTRY_COUNT"],
+        ),
+        "MAX_PLUGIN_COMPRESSION_RATIO": PLUGIN_SECURITY_LIMITS["MAX_PLUGIN_COMPRESSION_RATIO"],
+    }
+
 
 PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,48}$")
 SEMVER_RE = re.compile(
@@ -47,6 +89,9 @@ SEMVER_RE = re.compile(
 ENTRY_RE = re.compile(r"^(?![/\\])(?!.*\.\.)(?![A-Za-z]:)[a-zA-Z0-9._/-]+\.(mjs|py|wasm|php)$")
 ROUTE_PATH_RE = re.compile(r"^/(?!.*\.\.)[a-zA-Z0-9/_.:*-]*$")
 PERMISSION_RE = re.compile(r"^(http:outbound|storage:plugin-rw|db:postgres|env:read:[A-Z][A-Z0-9_]{0,63})$")
+ASSET_SOURCE_RE = re.compile(r"^(https://|agent-hub://)[^\s@#]+$")
+ASSET_MOUNT_RE = re.compile(r"^(?!\/)(?!.*\.\.)[a-zA-Z0-9._/-]+$")
+MAX_ASSET_PACK_BYTES = 536870912  # 512 MiB
 ALLOWED_MIN_ROLES = frozenset({"readonly", "operator", "pg-admin"})
 SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 
@@ -72,6 +117,7 @@ ALLOWED_MANIFEST_KEYS = frozenset(
         "routes",
         "permissions",
         "limits",
+        "assetPacks",
         "checksumSha256",
     }
 )
@@ -310,6 +356,43 @@ def validate_manifest(data: Any) -> dict[str, Any]:
             if timeout_ms is not None and (not _is_int(timeout_ms) or timeout_ms < 50 or timeout_ms > 30000):
                 errors.append("limits.timeoutMs must be integer 50..30000")
 
+    asset_packs = data.get("assetPacks")
+    if asset_packs is not None:
+        if not isinstance(asset_packs, list) or len(asset_packs) > 16:
+            errors.append("assetPacks must be an array (max 16)")
+        else:
+            seen_pack_ids: set[str] = set()
+            for idx, pack in enumerate(asset_packs):
+                if not isinstance(pack, dict):
+                    errors.append(f"assetPacks[{idx}] must be an object")
+                    continue
+                for k in pack.keys():
+                    if k not in ("id", "source", "sha256", "sizeBytes", "mountPath", "required", "description"):
+                        errors.append(f"assetPacks[{idx}] has unexpected property: {k}")
+                pack_id = pack.get("id")
+                if not isinstance(pack_id, str) or not PLUGIN_ID_RE.match(pack_id) or pack_id in seen_pack_ids:
+                    errors.append(f"assetPacks[{idx}].id is invalid or duplicate")
+                else:
+                    seen_pack_ids.add(pack_id)
+                source = pack.get("source")
+                if not isinstance(source, str) or len(source) < 10 or len(source) > 512 or not ASSET_SOURCE_RE.match(source):
+                    errors.append(f"assetPacks[{idx}].source must be https:// or agent-hub:// without credentials")
+                pack_sha = pack.get("sha256")
+                if not isinstance(pack_sha, str) or not SHA256_RE.match(pack_sha):
+                    errors.append(f"assetPacks[{idx}].sha256 must be a 64-char lowercase hex string")
+                size_bytes = pack.get("sizeBytes")
+                if size_bytes is not None and (not _is_int(size_bytes) or size_bytes < 1 or size_bytes > MAX_ASSET_PACK_BYTES):
+                    errors.append(f"assetPacks[{idx}].sizeBytes must be integer 1..{MAX_ASSET_PACK_BYTES}")
+                mount_path = pack.get("mountPath")
+                if mount_path is not None and (not isinstance(mount_path, str) or len(mount_path) > 128 or not ASSET_MOUNT_RE.match(mount_path)):
+                    errors.append(f"assetPacks[{idx}].mountPath must be a safe relative POSIX path")
+                required = pack.get("required")
+                if required is not None and not isinstance(required, bool):
+                    errors.append(f"assetPacks[{idx}].required must be a boolean")
+                pack_desc = pack.get("description")
+                if pack_desc is not None and (not isinstance(pack_desc, str) or len(pack_desc) > 240):
+                    errors.append(f"assetPacks[{idx}].description must be a string <= 240 chars")
+
     checksum = data.get("checksumSha256")
     if not isinstance(checksum, str) or not SHA256_RE.match(checksum):
         errors.append("checksumSha256 must be a 64-char lowercase hex string")
@@ -323,13 +406,14 @@ def extract_zip_bytes_from_request(content_type_header: str | None, raw_body: by
     if not raw_body:
         raise PluginHttpError(400, "INVALID_ARCHIVE", "Empty upload body")
 
+    limits = resolve_plugin_limits()
     ct = (content_type_header or "").strip()
     if "multipart/form-data" in ct.lower():
-        if len(raw_body) > PLUGIN_SECURITY_LIMITS["MAX_PLUGIN_ZIP_BYTES"] + 256 * 1024:
+        if len(raw_body) > limits["MAX_PLUGIN_ZIP_BYTES"] + 256 * 1024:
             raise PluginHttpError(
                 413,
                 "ARCHIVE_TOO_LARGE",
-                f"Archive exceeds {PLUGIN_SECURITY_LIMITS['MAX_PLUGIN_ZIP_BYTES']} byte limit",
+                f"Archive exceeds {limits['MAX_PLUGIN_ZIP_BYTES']} byte limit",
             )
         try:
             header_block = f"Content-Type: {ct}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
@@ -351,21 +435,21 @@ def extract_zip_bytes_from_request(content_type_header: str | None, raw_body: by
                         "INVALID_ARCHIVE",
                         'Multipart upload requires a binary "file" field',
                     )
-                if len(payload) > PLUGIN_SECURITY_LIMITS["MAX_PLUGIN_ZIP_BYTES"]:
+                if len(payload) > limits["MAX_PLUGIN_ZIP_BYTES"]:
                     raise PluginHttpError(
                         413,
                         "ARCHIVE_TOO_LARGE",
-                        f"Archive exceeds {PLUGIN_SECURITY_LIMITS['MAX_PLUGIN_ZIP_BYTES']} byte limit",
+                        f"Archive exceeds {limits['MAX_PLUGIN_ZIP_BYTES']} byte limit",
                     )
                 return bytes(payload)
 
         raise PluginHttpError(400, "INVALID_ARCHIVE", 'Multipart upload requires a binary "file" field')
 
-    if len(raw_body) > PLUGIN_SECURITY_LIMITS["MAX_PLUGIN_ZIP_BYTES"]:
+    if len(raw_body) > limits["MAX_PLUGIN_ZIP_BYTES"]:
         raise PluginHttpError(
             413,
             "ARCHIVE_TOO_LARGE",
-            f"Archive exceeds {PLUGIN_SECURITY_LIMITS['MAX_PLUGIN_ZIP_BYTES']} byte limit",
+            f"Archive exceeds {limits['MAX_PLUGIN_ZIP_BYTES']} byte limit",
         )
     return raw_body
 
@@ -374,11 +458,12 @@ def extract_zip_safely(zip_bytes: bytes) -> dict[str, bytes]:
     if not isinstance(zip_bytes, (bytes, bytearray)) or len(zip_bytes) < 22:
         raise PluginHttpError(400, "INVALID_ARCHIVE", "Uploaded payload is not a valid ZIP archive")
 
-    if len(zip_bytes) > PLUGIN_SECURITY_LIMITS["MAX_PLUGIN_ZIP_BYTES"]:
+    limits = resolve_plugin_limits()
+    if len(zip_bytes) > limits["MAX_PLUGIN_ZIP_BYTES"]:
         raise PluginHttpError(
             413,
             "ARCHIVE_TOO_LARGE",
-            f"Archive exceeds {PLUGIN_SECURITY_LIMITS['MAX_PLUGIN_ZIP_BYTES']} byte limit",
+            f"Archive exceeds {limits['MAX_PLUGIN_ZIP_BYTES']} byte limit",
         )
 
     try:
@@ -388,11 +473,11 @@ def extract_zip_safely(zip_bytes: bytes) -> dict[str, bytes]:
 
     with zf:
         infos = zf.infolist()
-        if len(infos) > PLUGIN_SECURITY_LIMITS["MAX_PLUGIN_ENTRY_COUNT"]:
+        if len(infos) > limits["MAX_PLUGIN_ENTRY_COUNT"]:
             raise PluginHttpError(
                 413,
                 "ARCHIVE_TOO_LARGE",
-                f"Archive contains {len(infos)} entries, exceeding cap of {PLUGIN_SECURITY_LIMITS['MAX_PLUGIN_ENTRY_COUNT']}",
+                f"Archive contains {len(infos)} entries, exceeding cap of {limits['MAX_PLUGIN_ENTRY_COUNT']}",
             )
 
         total_declared_uncompressed = 0
@@ -410,17 +495,17 @@ def extract_zip_safely(zip_bytes: bytes) -> dict[str, bytes]:
             total_declared_uncompressed += max(0, info.file_size)
             total_declared_compressed += max(0, info.compress_size)
 
-            if total_declared_uncompressed > PLUGIN_SECURITY_LIMITS["MAX_PLUGIN_UNCOMPRESSED_BYTES"]:
+            if total_declared_uncompressed > limits["MAX_PLUGIN_UNCOMPRESSED_BYTES"]:
                 raise PluginHttpError(
                     413,
                     "ZIP_BOMB_DETECTED",
-                    f"Archive exceeds {PLUGIN_SECURITY_LIMITS['MAX_PLUGIN_UNCOMPRESSED_BYTES']} uncompressed byte limit",
+                    f"Archive exceeds {limits['MAX_PLUGIN_UNCOMPRESSED_BYTES']} uncompressed byte limit",
                 )
 
             if (
                 info.file_size > 64 * 1024
                 and info.compress_size > 0
-                and (info.file_size / info.compress_size) > PLUGIN_SECURITY_LIMITS["MAX_PLUGIN_COMPRESSION_RATIO"]
+                and (info.file_size / info.compress_size) > limits["MAX_PLUGIN_COMPRESSION_RATIO"]
             ):
                 raise PluginHttpError(
                     413,
@@ -435,7 +520,7 @@ def extract_zip_safely(zip_bytes: bytes) -> dict[str, bytes]:
             total_declared_uncompressed > 64 * 1024
             and total_declared_compressed > 0
             and (total_declared_uncompressed / total_declared_compressed)
-            > PLUGIN_SECURITY_LIMITS["MAX_PLUGIN_COMPRESSION_RATIO"]
+            > limits["MAX_PLUGIN_COMPRESSION_RATIO"]
         ):
             raise PluginHttpError(413, "ZIP_BOMB_DETECTED", "Archive exceeds maximum compression ratio")
 
@@ -452,17 +537,17 @@ def extract_zip_safely(zip_bytes: bytes) -> dict[str, bytes]:
                         if not chunk:
                             break
                         total_actual_uncompressed += len(chunk)
-                        if total_actual_uncompressed > PLUGIN_SECURITY_LIMITS["MAX_PLUGIN_UNCOMPRESSED_BYTES"]:
+                        if total_actual_uncompressed > limits["MAX_PLUGIN_UNCOMPRESSED_BYTES"]:
                             raise PluginHttpError(
                                 413,
                                 "ZIP_BOMB_DETECTED",
-                                f"Archive exceeds {PLUGIN_SECURITY_LIMITS['MAX_PLUGIN_UNCOMPRESSED_BYTES']} uncompressed byte limit",
+                                f"Archive exceeds {limits['MAX_PLUGIN_UNCOMPRESSED_BYTES']} uncompressed byte limit",
                             )
                         if (
                             total_actual_uncompressed > 64 * 1024
                             and zip_len > 0
                             and (total_actual_uncompressed / zip_len)
-                            > PLUGIN_SECURITY_LIMITS["MAX_PLUGIN_COMPRESSION_RATIO"]
+                            > limits["MAX_PLUGIN_COMPRESSION_RATIO"]
                         ):
                             raise PluginHttpError(
                                 413,

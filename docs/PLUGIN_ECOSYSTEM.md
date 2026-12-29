@@ -175,3 +175,32 @@ To benchmark runtimes against a shared datastore and let agents safely manage da
   - Python plugin: `templates/plugins/pg-manager-python/` (`pg_core.py`, `main.py`, `manifest.json`, `test_pg_core.py`).
   - Phase 2 (Docker-gated): Go `wazero` `servant_db` host bridge over pure-Go `pgx/v5` (`CGO_ENABLED=0`) and PHP `pdo_pgsql` across CLI, FPM, and FrankenPHP.
 - Full plan, 3-tier role mapping, and security guardrails: [PostgreSQL Full-CRUD & Benchmark Plugin Plan](./PG_PLUGIN_ECOSYSTEM_PLAN.md).
+
+---
+
+## 7. Option C: Splitting Code Plugins from Asset/Data Packs (`assetPacks`)
+
+To scale a large ecosystem **without OOM-killing small Alpine containers** or stalling event loops with 100 MiB in-memory uploads, SERVANT separates executable code from large data assets:
+
+| Layer | Default Cap | Hard Ceiling | Where It Lives |
+| :--- | :--- | :--- | :--- |
+| **Executable Code Plugin (`.zip`)** | `5 MiB` compressed / `25 MiB` uncompressed / `200` entries | `25 MiB` compressed / `100 MiB` uncompressed / `500` entries (via `MAX_PLUGIN_*` env) | `/app/data/plugins/<id>/<version>/` |
+| **Immutable Asset / Data Packs** | `100 MiB` per file or entry / `250 MiB` ZIP total / `500 MiB` workspace quota | Configurable via `VFS_MAX_FILE_BYTES` / `VFS_WORKSPACE_QUOTA_BYTES` (or S3/R2 HTTPS) | `templates/agent-hub` VFS & read-only ZIP mounts |
+
+Code plugins declare external packs in `manifest.json` using `assetPacks` (max 16 items, pinned by lowercase SHA-256, `https://` or `agent-hub://` only, no embedded credentials, safe relative `mountPath`):
+
+```json
+"assetPacks": [
+  {
+    "id": "embeddings-en-v1",
+    "source": "agent-hub://default/embeddings-en-v1",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "sizeBytes": 125829120,
+    "mountPath": "models/embeddings",
+    "required": true
+  }
+]
+```
+
+> **Proxy & Runtime Alignment**: When raising `MAX_PLUGIN_ZIP_BYTES` above `5 MiB` on larger VPSes, align reverse-proxy body limits (`nginx client_max_body_size`, currently `8m` in `templates/php-fpm-nginx/nginx.conf`), PHP `upload_max_filesize`/`post_max_size`, and Fastify `bodyLimit` together. Go & PHP env-configurable caps and `assetPacks` validation follow in Phase 2 alongside `db:postgres`.
+
