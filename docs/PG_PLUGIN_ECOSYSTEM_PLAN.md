@@ -69,8 +69,8 @@ Because SERVANT is in active development with no public legacy consumers, the pl
 - [x] **6. Docs & Studio Viewer**: Updated `.env.example`, `README.md`, `docs/PLUGIN_ECOSYSTEM.md`, `docs/MCP_ECOSYSTEM.md`, `CHANGELOG.md`, `app/api/docs/route.ts`.
 - [x] **7. PapiHost AI Hub Contribution**: Searched existing standards first (zero duplicates), passed `dry_run: true` secret scanning, and published 3 `verified` global standards to `https://applh.com/mcp` (`three-tier-least-privilege-postgres-mcp-crud` / `std_13720c09e2b281f2`, `zero-dep-hybrid-vfs-and-hardened-zip-mounts` / `std_c0111d3b269f768e`, `wasm-host-db-bridge-for-cgo-free-go-plugins` / `std_d34f5b7247cc8bc8`). No token was saved to repository files.
 
-### Phase 2 — Docker-Gated Next Pass
-- [ ] Port `db:postgres`, `minRole`, `destructive`, `requiresConfirm`, and `PG_ADMIN_TOKEN` to Go (`templates/go`, `templates/go-fiber`) and PHP (`templates/php`, `templates/php-frankenphp`, `templates/php-fpm-nginx`).
-- [ ] Implement Go `wazero` `servant_db` host bridge over `pgx/v5`.
-- [ ] Add `pdo_pgsql` to PHP Dockerfiles and ship `templates/plugins/pg-manager-go/` & `templates/plugins/pg-manager-php/`.
-- [ ] Run `scripts/bench-postgres.sh` across all 9 variants against `docker-compose.postgres.yml`.
+### Phase 2 — Code Complete (Execution & Benchmarks Docker-Gated)
+- [x] Port `db:postgres`, `assetPacks`, `ResolvePluginLimits`/`resolvePluginLimits`, `minRole`, `destructive`, `requiresConfirm`, `PG_ADMIN_TOKEN`, `-32004 / INSUFFICIENT_ROLE`, `-32602 / CONFIRMATION_REQUIRED`, and inbound/public `x-servant-mcp-role` / `x-servant-confirm` spoofing stripping to Go (`templates/go`, `templates/go-fiber`) and PHP (`templates/php`, `templates/php-frankenphp`, `templates/php-fpm-nginx`).
+- [x] Add pure-Go (`CGO_ENABLED=0` safe, zero new `go.mod` deps) `servant_db` host bridge contract (`templates/go/pg_bridge.go`, `templates/go-fiber/pg_bridge.go`) ready for a 5-line `pgxpool` adapter.
+- [x] Add `pdo_pgsql` to all 3 PHP Dockerfiles and ship `templates/plugins/pg-manager-go/` (`manifest.template.json` placeholder awaiting `plugin.wasm` build) & `templates/plugins/pg-manager-php/` (real SHA-256 `manifest.json`, 31/31 route parity).
+- [ ] Compile/test Go & PHP templates and `pg-manager-go` (`plugin.wasm` + real `checksumSha256`) and run `scripts/bench-postgres.sh` across all 9 variants against `docker-compose.postgres.yml` (Docker-gated: `go`, `php`, and `docker` are not installed in this container).

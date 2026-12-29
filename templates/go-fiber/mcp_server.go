@@ -55,6 +55,13 @@ var (
 		"proxy-authorization":       true,
 		"x-admin-token":             true,
 		"x-forwarded-authorization": true,
+		"x-servant-mcp-role":        true,
+		"x-servant-confirm":         true,
+	}
+	mcpRoleRank = map[string]int{
+		"readonly": 0,
+		"operator": 1,
+		"pg-admin": 2,
 	}
 )
 
@@ -71,11 +78,13 @@ type MCPServerOptions struct {
 	GetMCPToken         func() string
 	GetMCPTokenPrevious func() string
 	GetMCPReadOnlyToken func() string
+	GetPGAdminToken     func() string
 	GetAllowedOrigins   func() string
 }
 
 type mcpAuthContext struct {
 	role         string
+	rank         int
 	readOnly     bool
 	rotationSlot string
 }
@@ -98,6 +107,7 @@ type MCPServer struct {
 	getMCPToken         func() string
 	getMCPTokenPrevious func() string
 	getMCPReadOnlyToken func() string
+	getPGAdminToken     func() string
 	getAllowedOrigins   func() string
 
 	mu             sync.Mutex
@@ -129,6 +139,10 @@ func NewMCPServer(pm *PluginManager, opts MCPServerOptions) *MCPServer {
 	if getRO == nil {
 		getRO = func() string { return os.Getenv("MCP_READONLY_TOKEN") }
 	}
+	getPGAdmin := opts.GetPGAdminToken
+	if getPGAdmin == nil {
+		getPGAdmin = func() string { return os.Getenv("PG_ADMIN_TOKEN") }
+	}
 	getOrigins := opts.GetAllowedOrigins
 	if getOrigins == nil {
 		getOrigins = func() string { return os.Getenv("MCP_ALLOWED_ORIGINS") }
@@ -140,6 +154,7 @@ func NewMCPServer(pm *PluginManager, opts MCPServerOptions) *MCPServer {
 		getMCPToken:         getToken,
 		getMCPTokenPrevious: getPrev,
 		getMCPReadOnlyToken: getRO,
+		getPGAdminToken:     getPGAdmin,
 		getAllowedOrigins:   getOrigins,
 		latencySamples:      make([]float64, 0, MaxMCPLatencySmps),
 		logBuffer:           make([]mcpLogEntry, 0, MaxMCPLogEntries),
@@ -179,23 +194,35 @@ func mcpMutatingAnnotations() map[string]bool {
 	}
 }
 
-func mcpRouteAnnotations(routeMethod string, explicitRO *bool) map[string]bool {
+func mcpRouteAnnotations(routeMethod string, explicitRO *bool, explicitDestructive *bool) map[string]bool {
+	dest := routeMethod == "DELETE"
+	if explicitDestructive != nil {
+		dest = *explicitDestructive
+	}
 	if explicitRO != nil {
 		ro := *explicitRO
+		if explicitDestructive == nil {
+			dest = (!ro) && routeMethod == "DELETE"
+		}
 		return map[string]bool{
 			"readOnlyHint":    ro,
-			"destructiveHint": (!ro) && routeMethod == "DELETE",
+			"destructiveHint": dest,
 			"idempotentHint":  ro || routeMethod == "PUT" || routeMethod == "DELETE",
 			"openWorldHint":   false,
 		}
 	}
 	if mcpReadOnlyMethods[routeMethod] {
-		return mcpReadOnlyAnnotations()
+		ann := mcpReadOnlyAnnotations()
+		if explicitDestructive != nil && *explicitDestructive {
+			ann["destructiveHint"] = true
+			ann["readOnlyHint"] = false
+		}
+		return ann
 	}
 	if routeMethod == "DELETE" {
 		return map[string]bool{
 			"readOnlyHint":    false,
-			"destructiveHint": true,
+			"destructiveHint": dest,
 			"idempotentHint":  true,
 			"openWorldHint":   false,
 		}
@@ -203,12 +230,14 @@ func mcpRouteAnnotations(routeMethod string, explicitRO *bool) map[string]bool {
 	if routeMethod == "PUT" {
 		return map[string]bool{
 			"readOnlyHint":    false,
-			"destructiveHint": false,
+			"destructiveHint": dest,
 			"idempotentHint":  true,
 			"openWorldHint":   false,
 		}
 	}
-	return mcpMutatingAnnotations()
+	ann := mcpMutatingAnnotations()
+	ann["destructiveHint"] = dest
+	return ann
 }
 
 func (s *MCPServer) record(event string, status int, start time.Time, tool, method, role string, isError, incTool bool) {
@@ -549,6 +578,11 @@ func mcpValidateCandidateManifest(raw any, hostRuntime string) map[string]any {
 				roCopy := roVal
 				explicitRO = &roCopy
 			}
+			var explicitDest *bool
+			if dVal, exists := rMap["destructive"].(bool); exists {
+				dCopy := dVal
+				explicitDest = &dCopy
+			}
 			if pid != "" && rp != "" {
 				methodForName := rm
 				if methodForName == "" {
@@ -558,7 +592,7 @@ func mcpValidateCandidateManifest(raw any, hostRuntime string) map[string]any {
 					"name":        mcpBuildToolName(pid, rp, methodForName, used),
 					"method":      methodForName,
 					"path":        rp,
-					"annotations": mcpRouteAnnotations(methodForName, explicitRO),
+					"annotations": mcpRouteAnnotations(methodForName, explicitRO, explicitDest),
 				})
 			}
 		}
@@ -574,11 +608,36 @@ func mcpValidateCandidateManifest(raw any, hostRuntime string) map[string]any {
 }
 
 type mcpDynamicTool struct {
-	pluginID    string
-	routeMethod string
-	routePath   string
-	readOnly    bool
-	tool        map[string]any
+	pluginID        string
+	routeMethod     string
+	routePath       string
+	readOnly        bool
+	minRole         string
+	requiresConfirm bool
+	tool            map[string]any
+}
+
+func mcpMatchRoutePath(pattern, actualPath string) bool {
+	pParts := strings.Split(strings.Trim(pattern, "/"), "/")
+	aParts := strings.Split(strings.Trim(actualPath, "/"), "/")
+	if strings.Trim(pattern, "/") == "" {
+		pParts = []string{}
+	}
+	if strings.Trim(actualPath, "/") == "" {
+		aParts = []string{}
+	}
+	if len(pParts) != len(aParts) {
+		return false
+	}
+	for i := range pParts {
+		if strings.HasPrefix(pParts[i], ":") || pParts[i] == "*" {
+			continue
+		}
+		if pParts[i] != aParts[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *MCPServer) snapshotPlugins() (int, []PluginSummary) {
@@ -608,7 +667,16 @@ func mcpBuildDynamicTools(plugins []PluginSummary) []mcpDynamicTool {
 			}
 			toolName := mcpBuildToolName(p.ID, r.Path, rm, used)
 			paramNames := mcpExtractPathParams(r.Path)
-			annotations := mcpRouteAnnotations(rm, r.ReadOnly)
+			annotations := mcpRouteAnnotations(rm, r.ReadOnly, r.Destructive)
+			minRole := r.MinRole
+			if minRole == "" {
+				if annotations["readOnlyHint"] {
+					minRole = "readonly"
+				} else {
+					minRole = "operator"
+				}
+			}
+			requiresConfirm := r.RequiresConfirm != nil && *r.RequiresConfirm
 
 			var bodySchema any = map[string]any{"description": "Optional JSON or text request body."}
 			if r.InputSchema != nil {
@@ -626,6 +694,12 @@ func mcpBuildDynamicTools(plugins []PluginSummary) []mcpDynamicTool {
 					"description": "Validate request and preview dispatch without executing plugin code.",
 					"default":     false,
 				},
+			}
+			if requiresConfirm {
+				props["confirm"] = map[string]any{
+					"type":        "string",
+					"description": "Explicit target confirmation string required for destructive execution.",
+				}
 			}
 			if rm == "ALL" {
 				props["method"] = map[string]any{
@@ -667,11 +741,13 @@ func mcpBuildDynamicTools(plugins []PluginSummary) []mcpDynamicTool {
 			}
 
 			entries = append(entries, mcpDynamicTool{
-				pluginID:    p.ID,
-				routeMethod: rm,
-				routePath:   r.Path,
-				readOnly:    annotations["readOnlyHint"],
-				tool:        toolDef,
+				pluginID:        p.ID,
+				routeMethod:     rm,
+				routePath:       r.Path,
+				readOnly:        annotations["readOnlyHint"],
+				minRole:         minRole,
+				requiresConfirm: requiresConfirm,
+				tool:            toolDef,
 			})
 		}
 	}
@@ -715,12 +791,15 @@ func (s *MCPServer) buildWhoAmI(auth mcpAuthContext) map[string]any {
 	scope := "all core and active plugin tools"
 	if auth.readOnly {
 		scope = "read-only core and plugin tools"
+	} else if auth.rank >= mcpRoleRank["pg-admin"] {
+		scope = "all core, plugin, and pg-admin tools"
 	}
 	return map[string]any{
 		"service":           "servant",
 		"runtime":           s.runtime,
 		"tier":              s.tier,
 		"role":              auth.role,
+		"roleRank":          auth.rank,
 		"readOnly":          auth.readOnly,
 		"rotationSlot":      auth.rotationSlot,
 		"mcpVersion":        MCPServerVersion,
@@ -914,7 +993,8 @@ func (s *MCPServer) authenticate(headers map[string]string) (mcpAuthContext, *MC
 	primary := strings.TrimSpace(s.getMCPToken())
 	previous := strings.TrimSpace(s.getMCPTokenPrevious())
 	readonly := strings.TrimSpace(s.getMCPReadOnlyToken())
-	if primary == "" && readonly == "" {
+	pgAdmin := strings.TrimSpace(s.getPGAdminToken())
+	if primary == "" && readonly == "" && pgAdmin == "" {
 		resp := MCPResponse{
 			Status:  503,
 			Headers: mcpBaseHeaders(nil),
@@ -933,14 +1013,17 @@ func (s *MCPServer) authenticate(headers map[string]string) (mcpAuthContext, *MC
 		return mcpAuthContext{}, &resp
 	}
 	provided := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
+	if pgAdmin != "" && mcpConstantTimeEqual(pgAdmin, provided) {
+		return mcpAuthContext{role: "pg-admin", rank: mcpRoleRank["pg-admin"], readOnly: false, rotationSlot: "pg-admin"}, nil
+	}
 	if primary != "" && mcpConstantTimeEqual(primary, provided) {
-		return mcpAuthContext{role: "operator", readOnly: false, rotationSlot: "current"}, nil
+		return mcpAuthContext{role: "operator", rank: mcpRoleRank["operator"], readOnly: false, rotationSlot: "current"}, nil
 	}
 	if previous != "" && mcpConstantTimeEqual(previous, provided) {
-		return mcpAuthContext{role: "operator", readOnly: false, rotationSlot: "previous"}, nil
+		return mcpAuthContext{role: "operator", rank: mcpRoleRank["operator"], readOnly: false, rotationSlot: "previous"}, nil
 	}
 	if readonly != "" && mcpConstantTimeEqual(readonly, provided) {
-		return mcpAuthContext{role: "readonly", readOnly: true, rotationSlot: "readonly"}, nil
+		return mcpAuthContext{role: "readonly", rank: mcpRoleRank["readonly"], readOnly: true, rotationSlot: "readonly"}, nil
 	}
 	resp := MCPResponse{
 		Status:  401,
@@ -1294,18 +1377,49 @@ func (s *MCPServer) HandleRequest(ctx context.Context, httpMethod string, header
 					Body:    mcpJSONRPCError(reqID, -32004, "Read-only MCP token cannot invoke mutating methods", "READ_ONLY_TOKEN"),
 				}
 			}
-			query := mcpNormalizeQuery(args["query"])
-			if dryRun, ok := args["dry_run"].(bool); ok && dryRun {
-				_, plugins := s.snapshotPlugins()
-				found := false
-				for _, p := range plugins {
-					if p.ID == pluginID && p.Status == "active" {
-						found = true
-						break
+			_, plugins := s.snapshotPlugins()
+			var matchedRoute *mcpDynamicTool
+			pluginActive := false
+			for _, p := range plugins {
+				if p.ID == pluginID && p.Status == "active" {
+					pluginActive = true
+					for _, dt := range mcpBuildDynamicTools([]PluginSummary{p}) {
+						if (dt.routeMethod == "ALL" || dt.routeMethod == invokeMethod) && mcpMatchRoutePath(dt.routePath, rawPath) {
+							dtCopy := dt
+							matchedRoute = &dtCopy
+							break
+						}
+					}
+					break
+				}
+			}
+			confirmVal, hasConfirm := args["confirm"].(string)
+			if matchedRoute != nil {
+				reqRank, ok := mcpRoleRank[matchedRoute.minRole]
+				if !ok {
+					reqRank = mcpRoleRank["operator"]
+				}
+				if auth.rank < reqRank {
+					s.record("role_denied", 403, start, toolName, invokeMethod, auth.role, true, true)
+					return MCPResponse{
+						Status:  200,
+						Headers: mcpBaseHeaders(nil),
+						Body:    mcpJSONRPCError(reqID, -32004, fmt.Sprintf("Role %q cannot invoke route requiring %q", auth.role, matchedRoute.minRole), "INSUFFICIENT_ROLE"),
 					}
 				}
+				if dryRun, _ := args["dry_run"].(bool); !dryRun && matchedRoute.requiresConfirm && (!hasConfirm || strings.TrimSpace(confirmVal) == "") {
+					s.record("confirm_required", 200, start, toolName, invokeMethod, auth.role, true, true)
+					return MCPResponse{
+						Status:  200,
+						Headers: mcpBaseHeaders(nil),
+						Body:    mcpJSONRPCError(reqID, -32602, "Destructive route requires explicit confirm string (or dry_run: true)", "CONFIRMATION_REQUIRED"),
+					}
+				}
+			}
+			query := mcpNormalizeQuery(args["query"])
+			if dryRun, ok := args["dry_run"].(bool); ok && dryRun {
 				recStatus := 200
-				if !found {
+				if !pluginActive {
 					recStatus = 404
 				}
 				s.record("tool_dry_run", recStatus, start, toolName, invokeMethod, auth.role, false, true)
@@ -1314,7 +1428,7 @@ func (s *MCPServer) HandleRequest(ctx context.Context, httpMethod string, header
 					Headers: mcpBaseHeaders(nil),
 					Body: mcpJSONRPCResult(reqID, mcpToolResult(map[string]any{
 						"dryRun":       true,
-						"pluginActive": found,
+						"pluginActive": pluginActive,
 						"wouldInvoke": map[string]any{
 							"pluginId": pluginID,
 							"method":   invokeMethod,
@@ -1323,10 +1437,15 @@ func (s *MCPServer) HandleRequest(ctx context.Context, httpMethod string, header
 						},
 						"role":     auth.role,
 						"readOnly": auth.readOnly,
-					}, !found)),
+					}, !pluginActive)),
 				}
 			}
-			return s.dispatchMCPTool(ctx, reqID, toolName, auth.role, start, pluginID, invokeMethod, rawPath, query, mcpSanitizeHeaders(headers), args["body"])
+			pluginHeaders := mcpSanitizeHeaders(headers)
+			pluginHeaders["x-servant-mcp-role"] = auth.role
+			if hasConfirm {
+				pluginHeaders["x-servant-confirm"] = confirmVal
+			}
+			return s.dispatchMCPTool(ctx, reqID, toolName, auth.role, start, pluginID, invokeMethod, rawPath, query, pluginHeaders, args["body"])
 		}
 
 		_, plugins := s.snapshotPlugins()
@@ -1360,6 +1479,27 @@ func (s *MCPServer) HandleRequest(ctx context.Context, httpMethod string, header
 						Body:    mcpJSONRPCError(reqID, -32004, "Read-only MCP token cannot invoke mutating plugin tools", "READ_ONLY_TOKEN"),
 					}
 				}
+				reqRank, ok := mcpRoleRank[entry.minRole]
+				if !ok {
+					reqRank = mcpRoleRank["operator"]
+				}
+				if auth.rank < reqRank {
+					s.record("role_denied", 403, start, toolName, dispatchMethod, auth.role, true, true)
+					return MCPResponse{
+						Status:  200,
+						Headers: mcpBaseHeaders(nil),
+						Body:    mcpJSONRPCError(reqID, -32004, fmt.Sprintf("Role %q cannot invoke tool requiring %q", auth.role, entry.minRole), "INSUFFICIENT_ROLE"),
+					}
+				}
+				confirmVal, hasConfirm := args["confirm"].(string)
+				if dryRun, _ := args["dry_run"].(bool); !dryRun && entry.requiresConfirm && (!hasConfirm || strings.TrimSpace(confirmVal) == "") {
+					s.record("confirm_required", 200, start, toolName, dispatchMethod, auth.role, true, true)
+					return MCPResponse{
+						Status:  200,
+						Headers: mcpBaseHeaders(nil),
+						Body:    mcpJSONRPCError(reqID, -32602, "Destructive tool requires explicit confirm string (or dry_run: true)", "CONFIRMATION_REQUIRED"),
+					}
+				}
 				targetPath := mcpMaterializePath(entry.routePath, args["pathParams"])
 				if strings.Contains(targetPath, "..") {
 					s.record("invalid_params", 200, start, toolName, dispatchMethod, auth.role, true, true)
@@ -1384,12 +1524,19 @@ func (s *MCPServer) HandleRequest(ctx context.Context, httpMethod string, header
 								"path":     targetPath,
 								"query":    query,
 							},
-							"role":     auth.role,
-							"readOnly": auth.readOnly,
+							"role":            auth.role,
+							"minRole":         entry.minRole,
+							"requiresConfirm": entry.requiresConfirm,
+							"readOnly":        auth.readOnly,
 						}, false)),
 					}
 				}
-				return s.dispatchMCPTool(ctx, reqID, toolName, auth.role, start, entry.pluginID, dispatchMethod, targetPath, query, mcpSanitizeHeaders(headers), args["body"])
+				pluginHeaders := mcpSanitizeHeaders(headers)
+				pluginHeaders["x-servant-mcp-role"] = auth.role
+				if hasConfirm {
+					pluginHeaders["x-servant-confirm"] = confirmVal
+				}
+				return s.dispatchMCPTool(ctx, reqID, toolName, auth.role, start, entry.pluginID, dispatchMethod, targetPath, query, pluginHeaders, args["body"])
 			}
 		}
 

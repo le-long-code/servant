@@ -1,9 +1,9 @@
 FROM php:8.6-cli-alpine
 
 WORKDIR /app
-RUN apk add --no-cache libzip \
-  && apk add --no-cache --virtual .build-deps libzip-dev \
-  && docker-php-ext-install zip \
+RUN apk add --no-cache libzip libpq \
+  && apk add --no-cache --virtual .build-deps libzip-dev libpq-dev \
+  && docker-php-ext-install zip pdo_pgsql \
   && apk del .build-deps \
   && printf "upload_max_filesize=8M\npost_max_size=10M\n" > /usr/local/etc/php/conf.d/servant.ini
 COPY index.php plugin_manager.php mcp_server.php ./

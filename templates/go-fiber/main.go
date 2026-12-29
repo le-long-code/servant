@@ -200,6 +200,9 @@ func NewFiberApp(pm *PluginManager) *fiber.App {
 			}
 		})
 
+		delete(headers, "x-servant-mcp-role")
+		delete(headers, "x-servant-confirm")
+
 		res, err := pm.Dispatch(c.UserContext(), pluginID, DispatchRequest{
 			Method:  method,
 			Path:    subpath,

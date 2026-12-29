@@ -41,20 +41,27 @@ final class PluginManager
 {
     public const string HOST_RUNTIME = 'php-8.6';
 
-    public const int MAX_PLUGIN_ZIP_BYTES = 5242880; // 5 MiB
-    public const int MAX_PLUGIN_UNCOMPRESSED_BYTES = 26214400; // 25 MiB
+    public const int MAX_PLUGIN_ZIP_BYTES = 5242880; // 5 MiB default
+    public const int MAX_PLUGIN_UNCOMPRESSED_BYTES = 26214400; // 25 MiB default
     public const int MAX_PLUGIN_ENTRY_COUNT = 200;
     public const int MAX_PLUGIN_COMPRESSION_RATIO = 100;
+    public const int MAX_PLUGIN_ZIP_BYTES_CEILING = 26214400; // 25 MiB hard ceiling (use assetPacks for 100 MiB+)
+    public const int MAX_PLUGIN_UNCOMPRESSED_BYTES_CEILING = 104857600; // 100 MiB hard ceiling
+    public const int MAX_PLUGIN_ENTRY_COUNT_CEILING = 500;
+    public const int MAX_ASSET_PACK_BYTES = 536870912; // 512 MiB
 
     private const string PLUGIN_ID_RE = '/^[a-z0-9][a-z0-9-]{1,48}$/';
     private const string SEMVER_RE = '/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/';
     private const string ENTRY_RE = '/^(?![\/\\\\])(?!.*\.\.)(?![A-Za-z]:)[a-zA-Z0-9._\/-]+\.(mjs|py|wasm|php)$/';
     private const string ROUTE_PATH_RE = '/^\/(?!.*\.\.)[a-zA-Z0-9\/_.:*-]*$/';
-    private const string PERMISSION_RE = '/^(http:outbound|storage:plugin-rw|env:read:[A-Z][A-Z0-9_]{0,63})$/';
+    private const string PERMISSION_RE = '/^(http:outbound|storage:plugin-rw|db:postgres|env:read:[A-Z][A-Z0-9_]{0,63})$/';
+    private const string ASSET_SOURCE_RE = '/^(https:\/\/|agent-hub:\/\/)[^\s@#]+$/';
+    private const string ASSET_MOUNT_RE = '/^(?!\/)(?!.*\.\.)[a-zA-Z0-9._\/-]+$/';
     private const string SHA256_RE = '/^[a-f0-9]{64}$/';
 
     private const array ALLOWED_RUNTIMES = ['node-26', 'python-3.15', 'go-1.27', 'php-8.6'];
     private const array ALLOWED_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'ALL'];
+    private const array ALLOWED_MIN_ROLES = ['readonly', 'operator', 'pg-admin'];
     private const array STRIPPED_HEADERS = [
         'authorization',
         'cookie',
@@ -72,8 +79,47 @@ final class PluginManager
         'routes',
         'permissions',
         'limits',
+        'assetPacks',
         'checksumSha256',
     ];
+
+    /**
+     * @param array<string, mixed>|null $env
+     * @return array{MAX_PLUGIN_ZIP_BYTES: int, MAX_PLUGIN_UNCOMPRESSED_BYTES: int, MAX_PLUGIN_ENTRY_COUNT: int, MAX_PLUGIN_COMPRESSION_RATIO: int}
+     */
+    public static function resolvePluginLimits(?array $env = null): array
+    {
+        $read = static function (string $name) use ($env): mixed {
+            if ($env !== null) {
+                return $env[$name] ?? null;
+            }
+            $val = getenv($name);
+            if ($val !== false) {
+                return $val;
+            }
+            return $_ENV[$name] ?? $_SERVER[$name] ?? null;
+        };
+        $clamp = static function (mixed $raw, int $fallback, int $min, int $max): int {
+            if ($raw === null) {
+                return $fallback;
+            }
+            $trimmed = trim((string) $raw);
+            if ($trimmed === '' || preg_match('/^-?\d+$/', $trimmed) !== 1) {
+                return $fallback;
+            }
+            $parsed = (int) $trimmed;
+            if ($parsed < $min) {
+                return $fallback;
+            }
+            return min($parsed, $max);
+        };
+        return [
+            'MAX_PLUGIN_ZIP_BYTES' => $clamp($read('MAX_PLUGIN_ZIP_BYTES'), self::MAX_PLUGIN_ZIP_BYTES, 65536, self::MAX_PLUGIN_ZIP_BYTES_CEILING),
+            'MAX_PLUGIN_UNCOMPRESSED_BYTES' => $clamp($read('MAX_PLUGIN_UNCOMPRESSED_BYTES'), self::MAX_PLUGIN_UNCOMPRESSED_BYTES, 262144, self::MAX_PLUGIN_UNCOMPRESSED_BYTES_CEILING),
+            'MAX_PLUGIN_ENTRY_COUNT' => $clamp($read('MAX_PLUGIN_ENTRY_COUNT'), self::MAX_PLUGIN_ENTRY_COUNT, 1, self::MAX_PLUGIN_ENTRY_COUNT_CEILING),
+            'MAX_PLUGIN_COMPRESSION_RATIO' => self::MAX_PLUGIN_COMPRESSION_RATIO,
+        ];
+    }
 
     public readonly string $dataDir;
     public readonly string $pluginsDir;
@@ -279,7 +325,7 @@ final class PluginManager
                     continue;
                 }
                 foreach (array_keys($route) as $rk) {
-                    if (!in_array($rk, ['method', 'path', 'description', 'readOnly', 'inputSchema', 'outputSchema'], true)) {
+                    if (!in_array($rk, ['method', 'path', 'description', 'readOnly', 'minRole', 'destructive', 'requiresConfirm', 'inputSchema', 'outputSchema'], true)) {
                         $errors[] = "routes[{$idx}] has unexpected property";
                     }
                 }
@@ -292,12 +338,23 @@ final class PluginManager
                     $errors[] = "routes[{$idx}].path must start with / without ..";
                 }
                 if (array_key_exists('description', $route) && $route['description'] !== null) {
-                    if (!is_string($route['description']) || strlen($route['description']) > 240) {
-                        $errors[] = "routes[{$idx}].description must be a string <= 240 chars";
+                    if (!is_string($route['description']) || strlen($route['description']) > 280) {
+                        $errors[] = "routes[{$idx}].description must be a string <= 280 chars";
                     }
                 }
                 if (array_key_exists('readOnly', $route) && $route['readOnly'] !== null && !is_bool($route['readOnly'])) {
                     $errors[] = "routes[{$idx}].readOnly must be a boolean";
+                }
+                if (array_key_exists('minRole', $route) && $route['minRole'] !== null) {
+                    if (!is_string($route['minRole']) || !in_array($route['minRole'], self::ALLOWED_MIN_ROLES, true)) {
+                        $errors[] = "routes[{$idx}].minRole must be readonly, operator, or pg-admin";
+                    }
+                }
+                if (array_key_exists('destructive', $route) && $route['destructive'] !== null && !is_bool($route['destructive'])) {
+                    $errors[] = "routes[{$idx}].destructive must be a boolean";
+                }
+                if (array_key_exists('requiresConfirm', $route) && $route['requiresConfirm'] !== null && !is_bool($route['requiresConfirm'])) {
+                    $errors[] = "routes[{$idx}].requiresConfirm must be a boolean";
                 }
                 if (array_key_exists('inputSchema', $route) && $route['inputSchema'] !== null && (!is_array($route['inputSchema']) || array_is_list($route['inputSchema']))) {
                     $errors[] = "routes[{$idx}].inputSchema must be an object";
@@ -349,6 +406,60 @@ final class PluginManager
             }
         }
 
+        if (array_key_exists('assetPacks', $data) && $data['assetPacks'] !== null) {
+            $packs = $data['assetPacks'];
+            if (!is_array($packs) || (count($packs) > 0 && !array_is_list($packs)) || count($packs) > 16) {
+                $errors[] = 'assetPacks must be an array (max 16)';
+            } else {
+                $seenPacks = [];
+                foreach ($packs as $idx => $pack) {
+                    if (!is_array($pack) || array_is_list($pack)) {
+                        $errors[] = "assetPacks[{$idx}] must be an object";
+                        continue;
+                    }
+                    foreach (array_keys($pack) as $pk) {
+                        if (!in_array($pk, ['id', 'source', 'sha256', 'sizeBytes', 'mountPath', 'required', 'description'], true)) {
+                            $errors[] = "assetPacks[{$idx}] has unexpected property: {$pk}";
+                        }
+                    }
+                    $pid = $pack['id'] ?? null;
+                    if (!is_string($pid) || preg_match(self::PLUGIN_ID_RE, $pid) !== 1 || isset($seenPacks[$pid])) {
+                        $errors[] = "assetPacks[{$idx}].id is invalid or duplicate";
+                    } else {
+                        $seenPacks[$pid] = true;
+                    }
+                    $src = $pack['source'] ?? null;
+                    if (!is_string($src) || strlen($src) < 10 || strlen($src) > 512 || preg_match(self::ASSET_SOURCE_RE, $src) !== 1) {
+                        $errors[] = "assetPacks[{$idx}].source must be an https:// or agent-hub:// URI without credentials";
+                    }
+                    $psha = $pack['sha256'] ?? null;
+                    if (!is_string($psha) || preg_match(self::SHA256_RE, $psha) !== 1) {
+                        $errors[] = "assetPacks[{$idx}].sha256 must be a 64-char lowercase hex string";
+                    }
+                    if (array_key_exists('sizeBytes', $pack) && $pack['sizeBytes'] !== null) {
+                        $sz = $pack['sizeBytes'];
+                        if (!is_int($sz) || $sz < 1 || $sz > self::MAX_ASSET_PACK_BYTES) {
+                            $errors[] = "assetPacks[{$idx}].sizeBytes must be integer 1.." . self::MAX_ASSET_PACK_BYTES;
+                        }
+                    }
+                    if (array_key_exists('mountPath', $pack) && $pack['mountPath'] !== null) {
+                        $mp = $pack['mountPath'];
+                        if (!is_string($mp) || strlen($mp) < 1 || strlen($mp) > 128 || preg_match(self::ASSET_MOUNT_RE, $mp) !== 1) {
+                            $errors[] = "assetPacks[{$idx}].mountPath must be a safe relative POSIX path";
+                        }
+                    }
+                    if (array_key_exists('required', $pack) && $pack['required'] !== null && !is_bool($pack['required'])) {
+                        $errors[] = "assetPacks[{$idx}].required must be a boolean";
+                    }
+                    if (array_key_exists('description', $pack) && $pack['description'] !== null) {
+                        if (!is_string($pack['description']) || strlen($pack['description']) > 240) {
+                            $errors[] = "assetPacks[{$idx}].description must be a string <= 240 chars";
+                        }
+                    }
+                }
+            }
+        }
+
         $checksum = $data['checksumSha256'] ?? null;
         if (!is_string($checksum) || preg_match(self::SHA256_RE, $checksum) !== 1) {
             $errors[] = 'checksumSha256 must be a 64-char lowercase hex string';
@@ -368,6 +479,8 @@ final class PluginManager
         string $rawBody,
         ?array $uploadedFiles = null
     ): string {
+        $limits = self::resolvePluginLimits();
+        $maxZip = $limits['MAX_PLUGIN_ZIP_BYTES'];
         $ct = trim((string) ($contentTypeHeader ?? ''));
         $isMultipart = str_contains(strtolower($ct), 'multipart/form-data');
 
@@ -379,18 +492,18 @@ final class PluginManager
                     throw new PluginHttpError(
                         413,
                         'ARCHIVE_TOO_LARGE',
-                        'Archive exceeds ' . self::MAX_PLUGIN_ZIP_BYTES . ' byte limit'
+                        "Archive exceeds {$maxZip} byte limit"
                     );
                 }
                 if ($err !== UPLOAD_ERR_OK) {
                     throw new PluginHttpError(400, 'INVALID_ARCHIVE', 'Multipart upload requires a binary "file" field');
                 }
                 $size = (int) ($fileInfo['size'] ?? 0);
-                if ($size > self::MAX_PLUGIN_ZIP_BYTES) {
+                if ($size > $maxZip) {
                     throw new PluginHttpError(
                         413,
                         'ARCHIVE_TOO_LARGE',
-                        'Archive exceeds ' . self::MAX_PLUGIN_ZIP_BYTES . ' byte limit'
+                        "Archive exceeds {$maxZip} byte limit"
                     );
                 }
                 $tmpName = (string) ($fileInfo['tmp_name'] ?? '');
@@ -401,11 +514,11 @@ final class PluginManager
                 if (!is_string($payload) || $payload === '') {
                     throw new PluginHttpError(400, 'INVALID_ARCHIVE', 'Empty upload body');
                 }
-                if (strlen($payload) > self::MAX_PLUGIN_ZIP_BYTES) {
+                if (strlen($payload) > $maxZip) {
                     throw new PluginHttpError(
                         413,
                         'ARCHIVE_TOO_LARGE',
-                        'Archive exceeds ' . self::MAX_PLUGIN_ZIP_BYTES . ' byte limit'
+                        "Archive exceeds {$maxZip} byte limit"
                     );
                 }
                 return $payload;
@@ -414,11 +527,11 @@ final class PluginManager
             if ($rawBody === '') {
                 throw new PluginHttpError(400, 'INVALID_ARCHIVE', 'Multipart upload requires a binary "file" field');
             }
-            if (strlen($rawBody) > self::MAX_PLUGIN_ZIP_BYTES + 256 * 1024) {
+            if (strlen($rawBody) > $maxZip + 256 * 1024) {
                 throw new PluginHttpError(
                     413,
                     'ARCHIVE_TOO_LARGE',
-                    'Archive exceeds ' . self::MAX_PLUGIN_ZIP_BYTES . ' byte limit'
+                    "Archive exceeds {$maxZip} byte limit"
                 );
             }
 
@@ -428,11 +541,11 @@ final class PluginManager
         if ($rawBody === '') {
             throw new PluginHttpError(400, 'INVALID_ARCHIVE', 'Empty upload body');
         }
-        if (strlen($rawBody) > self::MAX_PLUGIN_ZIP_BYTES) {
+        if (strlen($rawBody) > $maxZip) {
             throw new PluginHttpError(
                 413,
                 'ARCHIVE_TOO_LARGE',
-                'Archive exceeds ' . self::MAX_PLUGIN_ZIP_BYTES . ' byte limit'
+                "Archive exceeds {$maxZip} byte limit"
             );
         }
         return $rawBody;
@@ -479,11 +592,12 @@ final class PluginManager
                 if (preg_match('/\bfilename="[^"]*"/i', $rawHeaders) !== 1) {
                     throw new PluginHttpError(400, 'INVALID_ARCHIVE', 'Multipart upload requires a binary "file" field');
                 }
-                if (strlen($payload) > self::MAX_PLUGIN_ZIP_BYTES) {
+                $maxZip = self::resolvePluginLimits()['MAX_PLUGIN_ZIP_BYTES'];
+                if (strlen($payload) > $maxZip) {
                     throw new PluginHttpError(
                         413,
                         'ARCHIVE_TOO_LARGE',
-                        'Archive exceeds ' . self::MAX_PLUGIN_ZIP_BYTES . ' byte limit'
+                        "Archive exceeds {$maxZip} byte limit"
                     );
                 }
                 return $payload;
@@ -498,15 +612,21 @@ final class PluginManager
      */
     public static function extractZipSafely(string $zipBytes): array
     {
+        $limits = self::resolvePluginLimits();
+        $maxZip = $limits['MAX_PLUGIN_ZIP_BYTES'];
+        $maxUncompressed = $limits['MAX_PLUGIN_UNCOMPRESSED_BYTES'];
+        $maxEntries = $limits['MAX_PLUGIN_ENTRY_COUNT'];
+        $maxRatio = $limits['MAX_PLUGIN_COMPRESSION_RATIO'];
+
         $zipLen = strlen($zipBytes);
         if ($zipLen < 22) {
             throw new PluginHttpError(400, 'INVALID_ARCHIVE', 'Uploaded payload is not a valid ZIP archive');
         }
-        if ($zipLen > self::MAX_PLUGIN_ZIP_BYTES) {
+        if ($zipLen > $maxZip) {
             throw new PluginHttpError(
                 413,
                 'ARCHIVE_TOO_LARGE',
-                'Archive exceeds ' . self::MAX_PLUGIN_ZIP_BYTES . ' byte limit'
+                "Archive exceeds {$maxZip} byte limit"
             );
         }
 
@@ -528,11 +648,11 @@ final class PluginManager
             $opened = true;
 
             $numFiles = $zip->numFiles;
-            if ($numFiles > self::MAX_PLUGIN_ENTRY_COUNT) {
+            if ($numFiles > $maxEntries) {
                 throw new PluginHttpError(
                     413,
                     'ARCHIVE_TOO_LARGE',
-                    "Archive contains {$numFiles} entries, exceeding cap of " . self::MAX_PLUGIN_ENTRY_COUNT
+                    "Archive contains {$numFiles} entries, exceeding cap of {$maxEntries}"
                 );
             }
 
@@ -573,18 +693,18 @@ final class PluginManager
                 $totalDeclaredUncompressed += $declaredSize;
                 $totalDeclaredCompressed += $declaredCompSize;
 
-                if ($totalDeclaredUncompressed > self::MAX_PLUGIN_UNCOMPRESSED_BYTES) {
+                if ($totalDeclaredUncompressed > $maxUncompressed) {
                     throw new PluginHttpError(
                         413,
                         'ZIP_BOMB_DETECTED',
-                        'Archive exceeds ' . self::MAX_PLUGIN_UNCOMPRESSED_BYTES . ' uncompressed byte limit'
+                        "Archive exceeds {$maxUncompressed} uncompressed byte limit"
                     );
                 }
 
                 if (
                     $declaredSize > 64 * 1024
                     && $declaredCompSize > 0
-                    && ($declaredSize / $declaredCompSize) > self::MAX_PLUGIN_COMPRESSION_RATIO
+                    && ($declaredSize / $declaredCompSize) > $maxRatio
                 ) {
                     throw new PluginHttpError(
                         413,
@@ -604,7 +724,7 @@ final class PluginManager
             if (
                 $totalDeclaredUncompressed > 64 * 1024
                 && $totalDeclaredCompressed > 0
-                && ($totalDeclaredUncompressed / $totalDeclaredCompressed) > self::MAX_PLUGIN_COMPRESSION_RATIO
+                && ($totalDeclaredUncompressed / $totalDeclaredCompressed) > $maxRatio
             ) {
                 throw new PluginHttpError(413, 'ZIP_BOMB_DETECTED', 'Archive exceeds maximum compression ratio');
             }
@@ -629,17 +749,17 @@ final class PluginManager
                             continue;
                         }
                         $totalActualUncompressed += strlen($chunk);
-                        if ($totalActualUncompressed > self::MAX_PLUGIN_UNCOMPRESSED_BYTES) {
+                        if ($totalActualUncompressed > $maxUncompressed) {
                             throw new PluginHttpError(
                                 413,
                                 'ZIP_BOMB_DETECTED',
-                                'Archive exceeds ' . self::MAX_PLUGIN_UNCOMPRESSED_BYTES . ' uncompressed byte limit'
+                                "Archive exceeds {$maxUncompressed} uncompressed byte limit"
                             );
                         }
                         if (
                             $totalActualUncompressed > 64 * 1024
                             && $zipLen > 0
-                            && ($totalActualUncompressed / $zipLen) > self::MAX_PLUGIN_COMPRESSION_RATIO
+                            && ($totalActualUncompressed / $zipLen) > $maxRatio
                         ) {
                             throw new PluginHttpError(413, 'ZIP_BOMB_DETECTED', 'Archive exceeds maximum decompression ratio');
                         }
@@ -1681,7 +1801,7 @@ final class PluginManager
 
 final class ServantRouter
 {
-    public const int MAX_UPLOAD_BODY_BYTES = PluginManager::MAX_PLUGIN_ZIP_BYTES + 262144;
+    public const int MAX_UPLOAD_BODY_BYTES = PluginManager::MAX_PLUGIN_ZIP_BYTES_CEILING + 262144;
     public const int MAX_DISPATCH_BODY_BYTES = 1048576;
 
     /**
@@ -1734,12 +1854,13 @@ final class ServantRouter
                     $contentType = $headers['content-type'] ?? null;
                     $contentLength = isset($httpReq['contentLength']) ? (int) $httpReq['contentLength'] : null;
                     $isMultipart = is_string($contentType) && str_contains(strtolower($contentType), 'multipart/form-data');
-                    $limit = $isMultipart ? self::MAX_UPLOAD_BODY_BYTES : PluginManager::MAX_PLUGIN_ZIP_BYTES;
+                    $maxZip = PluginManager::resolvePluginLimits()['MAX_PLUGIN_ZIP_BYTES'];
+                    $limit = $isMultipart ? ($maxZip + 262144) : $maxZip;
                     if ($contentLength !== null && $contentLength > $limit) {
                         throw new PluginHttpError(
                             413,
                             'ARCHIVE_TOO_LARGE',
-                            'Archive exceeds ' . PluginManager::MAX_PLUGIN_ZIP_BYTES . ' byte limit'
+                            "Archive exceeds {$maxZip} byte limit"
                         );
                     }
                     $rawBody = (string) ($httpReq['rawBody'] ?? '');
@@ -1821,11 +1942,13 @@ final class ServantRouter
                     }
                 }
 
+                $publicHeaders = $headers;
+                unset($publicHeaders['x-servant-mcp-role'], $publicHeaders['x-servant-confirm']);
                 $result = $pluginManager->dispatch($pluginId, [
                     'method' => $method,
                     'path' => $subpath,
                     'query' => $query,
-                    'headers' => $headers,
+                    'headers' => $publicHeaders,
                     'body' => $parsedBody,
                 ]);
 

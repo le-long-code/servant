@@ -267,6 +267,9 @@ func NewServerMux(pm *PluginManager) http.Handler {
 				}
 			}
 
+			delete(headers, "x-servant-mcp-role")
+			delete(headers, "x-servant-confirm")
+
 			res, err := pm.Dispatch(r.Context(), pluginID, DispatchRequest{
 				Method:  method,
 				Path:    subpath,

@@ -16,6 +16,14 @@ final class McpServer
         'proxy-authorization',
         'x-admin-token',
         'x-forwarded-authorization',
+        'x-servant-mcp-role',
+        'x-servant-confirm',
+    ];
+
+    private const array ROLE_RANK = [
+        'readonly' => 0,
+        'operator' => 1,
+        'pg-admin' => 2,
     ];
 
     private const array ALLOWED_INVOKE_METHODS = [
@@ -45,6 +53,8 @@ final class McpServer
     private $getMcpTokenPrevious;
     /** @var callable(): ?string */
     private $getMcpReadOnlyToken;
+    /** @var callable(): ?string */
+    private $getPgAdminToken;
     private readonly float $startedAt;
 
     private int $totalRequests = 0;
@@ -60,6 +70,7 @@ final class McpServer
      * @param (callable(): ?string)|null $getAllowedOrigins
      * @param (callable(): ?string)|null $getMcpTokenPrevious
      * @param (callable(): ?string)|null $getMcpReadOnlyToken
+     * @param (callable(): ?string)|null $getPgAdminToken
      */
     public function __construct(
         PluginManager $pluginManager,
@@ -68,7 +79,8 @@ final class McpServer
         ?callable $getMcpToken = null,
         ?callable $getAllowedOrigins = null,
         ?callable $getMcpTokenPrevious = null,
-        ?callable $getMcpReadOnlyToken = null
+        ?callable $getMcpReadOnlyToken = null,
+        ?callable $getPgAdminToken = null
     ) {
         $this->pluginManager = $pluginManager;
         $this->runtime = $runtime;
@@ -86,6 +98,9 @@ final class McpServer
         };
         $this->getMcpReadOnlyToken = $getMcpReadOnlyToken ?? static function (): ?string {
             return self::readEnv('MCP_READONLY_TOKEN');
+        };
+        $this->getPgAdminToken = $getPgAdminToken ?? static function (): ?string {
+            return self::readEnv('PG_ADMIN_TOKEN');
         };
     }
 
@@ -196,23 +211,29 @@ final class McpServer
     /**
      * @return array<string, bool>
      */
-    private static function routeAnnotations(string $routeMethod, mixed $explicitReadOnly): array
+    private static function routeAnnotations(string $routeMethod, mixed $explicitReadOnly, mixed $explicitDestructive = null): array
     {
+        $dest = is_bool($explicitDestructive) ? $explicitDestructive : ($routeMethod === 'DELETE');
         if (is_bool($explicitReadOnly)) {
             return [
                 'readOnlyHint' => $explicitReadOnly,
-                'destructiveHint' => (!$explicitReadOnly) && $routeMethod === 'DELETE',
+                'destructiveHint' => is_bool($explicitDestructive) ? $explicitDestructive : ((!$explicitReadOnly) && $routeMethod === 'DELETE'),
                 'idempotentHint' => $explicitReadOnly || $routeMethod === 'PUT' || $routeMethod === 'DELETE',
                 'openWorldHint' => false,
             ];
         }
         if (in_array($routeMethod, self::READONLY_METHODS, true)) {
-            return self::readOnlyAnnotations();
+            $ann = self::readOnlyAnnotations();
+            if ($explicitDestructive === true) {
+                $ann['destructiveHint'] = true;
+                $ann['readOnlyHint'] = false;
+            }
+            return $ann;
         }
         if ($routeMethod === 'DELETE') {
             return [
                 'readOnlyHint' => false,
-                'destructiveHint' => true,
+                'destructiveHint' => $dest,
                 'idempotentHint' => true,
                 'openWorldHint' => false,
             ];
@@ -220,12 +241,34 @@ final class McpServer
         if ($routeMethod === 'PUT') {
             return [
                 'readOnlyHint' => false,
-                'destructiveHint' => false,
+                'destructiveHint' => $dest,
                 'idempotentHint' => true,
                 'openWorldHint' => false,
             ];
         }
-        return self::mutatingAnnotations();
+        $ann = self::mutatingAnnotations();
+        $ann['destructiveHint'] = $dest;
+        return $ann;
+    }
+
+    private static function matchRoutePath(string $pattern, string $actualPath): bool
+    {
+        $pTrim = trim($pattern, '/');
+        $aTrim = trim($actualPath, '/');
+        $pParts = $pTrim === '' ? [] : explode('/', $pTrim);
+        $aParts = $aTrim === '' ? [] : explode('/', $aTrim);
+        if (count($pParts) !== count($aParts)) {
+            return false;
+        }
+        foreach ($pParts as $i => $seg) {
+            if (str_starts_with($seg, ':') || $seg === '*') {
+                continue;
+            }
+            if ($seg !== $aParts[$i]) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private function record(
@@ -536,7 +579,7 @@ final class McpServer
                         'name' => self::buildToolName($pid, $rp, $methodForName, $used),
                         'method' => $methodForName,
                         'path' => $rp,
-                        'annotations' => self::routeAnnotations($methodForName, $route['readOnly'] ?? null),
+                        'annotations' => self::routeAnnotations($methodForName, $route['readOnly'] ?? null, $route['destructive'] ?? null),
                     ];
                 }
             }
@@ -576,7 +619,11 @@ final class McpServer
                 $routeMethod = strtoupper((string) ($route['method'] ?? 'ALL'));
                 $toolName = self::buildToolName($pluginId, $routePath, $routeMethod, $used);
                 $paramNames = self::extractPathParams($routePath);
-                $annotations = self::routeAnnotations($routeMethod, $route['readOnly'] ?? null);
+                $annotations = self::routeAnnotations($routeMethod, $route['readOnly'] ?? null, $route['destructive'] ?? null);
+                $minRole = is_string($route['minRole'] ?? null) && isset(self::ROLE_RANK[$route['minRole']])
+                    ? $route['minRole']
+                    : ($annotations['readOnlyHint'] ? 'readonly' : 'operator');
+                $requiresConfirm = ($route['requiresConfirm'] ?? false) === true;
 
                 $inputSchema = $route['inputSchema'] ?? null;
                 $props = [
@@ -594,6 +641,12 @@ final class McpServer
                         'default' => false,
                     ],
                 ];
+                if ($requiresConfirm) {
+                    $props['confirm'] = [
+                        'type' => 'string',
+                        'description' => 'Explicit target confirmation string required for destructive execution.',
+                    ];
+                }
                 if ($routeMethod === 'ALL') {
                     $props['method'] = [
                         'type' => 'string',
@@ -639,6 +692,8 @@ final class McpServer
                     'routeMethod' => $routeMethod,
                     'routePath' => $routePath,
                     'readOnly' => $annotations['readOnlyHint'],
+                    'minRole' => $minRole,
+                    'requiresConfirm' => $requiresConfirm,
                     'tool' => $toolDef,
                 ];
             }
@@ -684,23 +739,28 @@ final class McpServer
     }
 
     /**
-     * @param array{role: string, readOnly: bool, rotationSlot: string} $auth
+     * @param array{role: string, rank: int, readOnly: bool, rotationSlot: string} $auth
      * @return array<string, mixed>
      */
     private function buildWhoAmI(array $auth): array
     {
+        $scope = 'all core and active plugin tools';
+        if ($auth['readOnly']) {
+            $scope = 'read-only core and plugin tools';
+        } elseif ($auth['rank'] >= self::ROLE_RANK['pg-admin']) {
+            $scope = 'all core, plugin, and pg-admin tools';
+        }
         return [
             'service' => 'servant',
             'runtime' => $this->runtime,
             'tier' => $this->tier,
             'role' => $auth['role'],
+            'roleRank' => $auth['rank'],
             'readOnly' => $auth['readOnly'],
             'rotationSlot' => $auth['rotationSlot'],
             'mcpVersion' => self::SERVER_VERSION,
             'protocolVersion' => self::PROTOCOL_REVISION,
-            'allowedToolsScope' => $auth['readOnly']
-                ? 'read-only core and plugin tools'
-                : 'all core and active plugin tools',
+            'allowedToolsScope' => $scope,
         ];
     }
 
@@ -899,14 +959,15 @@ final class McpServer
 
     /**
      * @param array<string, mixed> $headers
-     * @return array{0: array{role: string, readOnly: bool, rotationSlot: string}|null, 1: array{status: int, headers: array<string, string>, body: string}|null}
+     * @return array{0: array{role: string, rank: int, readOnly: bool, rotationSlot: string}|null, 1: array{status: int, headers: array<string, string>, body: string}|null}
      */
     private function authenticate(array $headers): array
     {
         $primary = trim((string) (($this->getMcpToken)() ?? ''));
         $previous = trim((string) (($this->getMcpTokenPrevious)() ?? ''));
         $readonly = trim((string) (($this->getMcpReadOnlyToken)() ?? ''));
-        if ($primary === '' && $readonly === '') {
+        $pgAdmin = trim((string) (($this->getPgAdminToken)() ?? ''));
+        if ($primary === '' && $readonly === '' && $pgAdmin === '') {
             return [
                 null,
                 self::jsonHttp(
@@ -927,14 +988,17 @@ final class McpServer
             ];
         }
         $provided = trim(substr($authHeader, strlen('Bearer ')));
+        if ($pgAdmin !== '' && self::constantTimeEqual($pgAdmin, $provided)) {
+            return [['role' => 'pg-admin', 'rank' => self::ROLE_RANK['pg-admin'], 'readOnly' => false, 'rotationSlot' => 'pg-admin'], null];
+        }
         if ($primary !== '' && self::constantTimeEqual($primary, $provided)) {
-            return [['role' => 'operator', 'readOnly' => false, 'rotationSlot' => 'current'], null];
+            return [['role' => 'operator', 'rank' => self::ROLE_RANK['operator'], 'readOnly' => false, 'rotationSlot' => 'current'], null];
         }
         if ($previous !== '' && self::constantTimeEqual($previous, $provided)) {
-            return [['role' => 'operator', 'readOnly' => false, 'rotationSlot' => 'previous'], null];
+            return [['role' => 'operator', 'rank' => self::ROLE_RANK['operator'], 'readOnly' => false, 'rotationSlot' => 'previous'], null];
         }
         if ($readonly !== '' && self::constantTimeEqual($readonly, $provided)) {
-            return [['role' => 'readonly', 'readOnly' => true, 'rotationSlot' => 'readonly'], null];
+            return [['role' => 'readonly', 'rank' => self::ROLE_RANK['readonly'], 'readOnly' => true, 'rotationSlot' => 'readonly'], null];
         }
         return [
             null,
@@ -1259,17 +1323,42 @@ final class McpServer
                     self::jsonRpcError($id, -32004, 'Read-only MCP token cannot invoke mutating methods', 'READ_ONLY_TOKEN')
                 );
             }
+            $snapshot = $this->pluginManager->listPlugins();
+            $plugins = is_array($snapshot['plugins'] ?? null) ? $snapshot['plugins'] : [];
+            $found = false;
+            $matchedRoute = null;
+            foreach ($plugins as $p) {
+                if (is_array($p) && ($p['id'] ?? null) === $pluginId && ($p['status'] ?? null) === 'active') {
+                    $found = true;
+                    foreach (self::buildDynamicTools([$p]) as $dt) {
+                        if (($dt['routeMethod'] === 'ALL' || $dt['routeMethod'] === $invokeMethod) && self::matchRoutePath((string) $dt['routePath'], $rawPath)) {
+                            $matchedRoute = $dt;
+                            break;
+                        }
+                    }
+                    break;
+                }
+            }
+            $confirmArg = is_string($args['confirm'] ?? null) ? $args['confirm'] : null;
+            if ($matchedRoute !== null) {
+                $requiredRank = self::ROLE_RANK[$matchedRoute['minRole']] ?? self::ROLE_RANK['operator'];
+                if ($auth['rank'] < $requiredRank) {
+                    $this->record('role_denied', 403, $startTime, $toolName, $invokeMethod, $role, true, true);
+                    return self::jsonHttp(
+                        200,
+                        self::jsonRpcError($id, -32004, "Role \"{$role}\" cannot invoke route requiring \"{$matchedRoute['minRole']}\"", 'INSUFFICIENT_ROLE')
+                    );
+                }
+                if (($args['dry_run'] ?? false) !== true && $matchedRoute['requiresConfirm'] && ($confirmArg === null || trim($confirmArg) === '')) {
+                    $this->record('confirm_required', 200, $startTime, $toolName, $invokeMethod, $role, true, true);
+                    return self::jsonHttp(
+                        200,
+                        self::jsonRpcError($id, -32602, 'Destructive route requires explicit confirm string (or dry_run: true)', 'CONFIRMATION_REQUIRED')
+                    );
+                }
+            }
             $query = self::normalizeQuery($args['query'] ?? null);
             if (($args['dry_run'] ?? false) === true) {
-                $snapshot = $this->pluginManager->listPlugins();
-                $plugins = is_array($snapshot['plugins'] ?? null) ? $snapshot['plugins'] : [];
-                $found = false;
-                foreach ($plugins as $p) {
-                    if (is_array($p) && ($p['id'] ?? null) === $pluginId && ($p['status'] ?? null) === 'active') {
-                        $found = true;
-                        break;
-                    }
-                }
                 $this->record('tool_dry_run', $found ? 200 : 404, $startTime, $toolName, $invokeMethod, $role, false, true);
                 return self::jsonHttp(200, self::jsonRpcResult($id, self::toolResult([
                     'dryRun' => true,
@@ -1284,7 +1373,12 @@ final class McpServer
                     'readOnly' => $auth['readOnly'],
                 ], !$found)));
             }
-            return $this->dispatchTool($id, $toolName, $role, $startTime, $pluginId, $invokeMethod, $rawPath, $query, self::sanitizeHeaders($headers), $args['body'] ?? null);
+            $pluginHeaders = self::sanitizeHeaders($headers);
+            $pluginHeaders['x-servant-mcp-role'] = $role;
+            if ($confirmArg !== null) {
+                $pluginHeaders['x-servant-confirm'] = $confirmArg;
+            }
+            return $this->dispatchTool($id, $toolName, $role, $startTime, $pluginId, $invokeMethod, $rawPath, $query, $pluginHeaders, $args['body'] ?? null);
         }
 
         $snapshot = $this->pluginManager->listPlugins();
@@ -1312,6 +1406,22 @@ final class McpServer
                         self::jsonRpcError($id, -32004, 'Read-only MCP token cannot invoke mutating plugin tools', 'READ_ONLY_TOKEN')
                     );
                 }
+                $requiredRank = self::ROLE_RANK[$entry['minRole']] ?? self::ROLE_RANK['operator'];
+                if ($auth['rank'] < $requiredRank) {
+                    $this->record('role_denied', 403, $startTime, $toolName, $dispatchMethod, $role, true, true);
+                    return self::jsonHttp(
+                        200,
+                        self::jsonRpcError($id, -32004, "Role \"{$role}\" cannot invoke tool requiring \"{$entry['minRole']}\"", 'INSUFFICIENT_ROLE')
+                    );
+                }
+                $confirmArg = is_string($args['confirm'] ?? null) ? $args['confirm'] : null;
+                if (($args['dry_run'] ?? false) !== true && $entry['requiresConfirm'] && ($confirmArg === null || trim($confirmArg) === '')) {
+                    $this->record('confirm_required', 200, $startTime, $toolName, $dispatchMethod, $role, true, true);
+                    return self::jsonHttp(
+                        200,
+                        self::jsonRpcError($id, -32602, 'Destructive tool requires explicit confirm string (or dry_run: true)', 'CONFIRMATION_REQUIRED')
+                    );
+                }
                 $targetPath = self::materializePath((string) $entry['routePath'], $args['pathParams'] ?? null);
                 if (str_contains($targetPath, '..')) {
                     $this->record('invalid_params', 200, $startTime, $toolName, $dispatchMethod, $role, true, true);
@@ -1333,10 +1443,17 @@ final class McpServer
                             'query' => count($query) > 0 ? $query : (object) [],
                         ],
                         'role' => $role,
+                        'minRole' => $entry['minRole'],
+                        'requiresConfirm' => $entry['requiresConfirm'],
                         'readOnly' => $auth['readOnly'],
                     ])));
                 }
-                return $this->dispatchTool($id, $toolName, $role, $startTime, (string) $entry['pluginId'], $dispatchMethod, $targetPath, $query, self::sanitizeHeaders($headers), $args['body'] ?? null);
+                $pluginHeaders = self::sanitizeHeaders($headers);
+                $pluginHeaders['x-servant-mcp-role'] = $role;
+                if ($confirmArg !== null) {
+                    $pluginHeaders['x-servant-confirm'] = $confirmArg;
+                }
+                return $this->dispatchTool($id, $toolName, $role, $startTime, (string) $entry['pluginId'], $dispatchMethod, $targetPath, $query, $pluginHeaders, $args['body'] ?? null);
             }
         }
 

@@ -76,7 +76,7 @@ For every plugin in `registry.json` with `status === "active"`:
 - Each declared route in `manifest.json` accepts `{ method, path }` plus optional V2.5 metadata:
   - `description` (string, max 240 chars) — prepended to the tool description in `tools/list`.
   - `readOnly` (boolean) — overrides default HTTP-method `readOnlyHint` derivation (`GET`/`HEAD`/`OPTIONS` = read-only, `PUT` = idempotent, `DELETE` = destructive + idempotent, `POST`/`PATCH`/`ALL` = mutating).
-  - `minRole` (`"readonly"` | `"operator"` | `"pg-admin"`) — enforces minimum caller token rank (implemented in Node, Fastify, Python, FastAPI; Go & PHP queued in Phase 2).
+  - `minRole` (`"readonly"` | `"operator"` | `"pg-admin"`) — enforces minimum caller token rank across all 9 templates (`node`, `node-fastify`, `python`, `python-fastapi`, `go`, `go-fiber`, `php`, `php-frankenphp`, `php-fpm-nginx`).
   - `destructive` (boolean) — explicit override for `annotations.destructiveHint`.
   - `requiresConfirm` (boolean) — requires non-empty `confirm` argument when `dry_run !== true`, forwarded to the plugin via `x-servant-confirm`.
   - `inputSchema` (JSON object) — defines the `body` schema for the generated tool.

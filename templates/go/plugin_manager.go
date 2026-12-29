@@ -30,25 +30,64 @@ import (
 )
 
 const (
-	HostRuntime                = "go-1.27"
-	MaxPluginZipBytes          = 5 * 1024 * 1024  // 5 MiB
-	MaxPluginUncompressedBytes = 25 * 1024 * 1024 // 25 MiB
-	MaxPluginEntryCount        = 200
-	MaxPluginCompressionRatio  = 100
-	MaxUploadBodyBytes         = MaxPluginZipBytes + 256*1024
-	MaxDispatchBodyBytes       = 1024 * 1024
-	DefaultWasmMemoryMb        = 64
-	DefaultWasmTimeoutMs       = 5000
+	HostRuntime                       = "go-1.27"
+	MaxPluginZipBytes                 = 5 * 1024 * 1024   // 5 MiB default
+	MaxPluginUncompressedBytes        = 25 * 1024 * 1024  // 25 MiB default
+	MaxPluginEntryCount               = 200               // default
+	MaxPluginCompressionRatio         = 100
+	MaxPluginZipBytesCeiling          = 25 * 1024 * 1024  // 25 MiB hard ceiling (use assetPacks for 100 MiB+)
+	MaxPluginUncompressedBytesCeiling = 100 * 1024 * 1024 // 100 MiB hard ceiling
+	MaxPluginEntryCountCeiling        = 500
+	MaxAssetPackBytes                 = 536870912 // 512 MiB
+	MaxUploadBodyBytes                = MaxPluginZipBytesCeiling + 256*1024
+	MaxDispatchBodyBytes              = 1024 * 1024
+	DefaultWasmMemoryMb               = 64
+	DefaultWasmTimeoutMs              = 5000
 )
 
+// PluginLimits holds effective archive validation caps derived from env vars and hard ceilings.
+type PluginLimits struct {
+	MaxPluginZipBytes          int64
+	MaxPluginUncompressedBytes uint64
+	MaxPluginEntryCount        int
+	MaxPluginCompressionRatio  uint64
+}
+
+func parseBoundedIntEnv(name string, fallback, minVal, maxVal int64) int64 {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return fallback
+	}
+	parsed, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || parsed < minVal {
+		return fallback
+	}
+	if parsed > maxVal {
+		return maxVal
+	}
+	return parsed
+}
+
+// ResolvePluginLimits reads optional env overrides and clamps them to safe hard ceilings.
+func ResolvePluginLimits() PluginLimits {
+	return PluginLimits{
+		MaxPluginZipBytes:          parseBoundedIntEnv("MAX_PLUGIN_ZIP_BYTES", MaxPluginZipBytes, 64*1024, MaxPluginZipBytesCeiling),
+		MaxPluginUncompressedBytes: uint64(parseBoundedIntEnv("MAX_PLUGIN_UNCOMPRESSED_BYTES", MaxPluginUncompressedBytes, 256*1024, MaxPluginUncompressedBytesCeiling)),
+		MaxPluginEntryCount:        int(parseBoundedIntEnv("MAX_PLUGIN_ENTRY_COUNT", MaxPluginEntryCount, 1, MaxPluginEntryCountCeiling)),
+		MaxPluginCompressionRatio:  MaxPluginCompressionRatio,
+	}
+}
+
 var (
-	pluginIDRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,48}$`)
-	semverRe     = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$`)
-	entryCharsRe = regexp.MustCompile(`^[a-zA-Z0-9._/-]+\.(mjs|py|wasm|php)$`)
-	routeCharsRe = regexp.MustCompile(`^/[a-zA-Z0-9/_.:*-]*$`)
-	permRe       = regexp.MustCompile(`^(http:outbound|storage:plugin-rw|env:read:[A-Z][A-Z0-9_]{0,63})$`)
-	sha256Re     = regexp.MustCompile(`^[a-f0-9]{64}$`)
-	winDriveRe   = regexp.MustCompile(`^[A-Za-z]:`)
+	pluginIDRe    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,48}$`)
+	semverRe      = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$`)
+	entryCharsRe  = regexp.MustCompile(`^[a-zA-Z0-9._/-]+\.(mjs|py|wasm|php)$`)
+	routeCharsRe  = regexp.MustCompile(`^/[a-zA-Z0-9/_.:*-]*$`)
+	permRe        = regexp.MustCompile(`^(http:outbound|storage:plugin-rw|db:postgres|env:read:[A-Z][A-Z0-9_]{0,63})$`)
+	assetSourceRe = regexp.MustCompile(`^(https://|agent-hub://)[^\s@#]+$`)
+	assetMountRe  = regexp.MustCompile(`^[a-zA-Z0-9._/-]+$`)
+	sha256Re      = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	winDriveRe    = regexp.MustCompile(`^[A-Za-z]:`)
 
 	allowedRuntimes = map[string]bool{
 		"node-26":     true,
@@ -60,10 +99,15 @@ var (
 		"GET": true, "POST": true, "PUT": true, "PATCH": true,
 		"DELETE": true, "HEAD": true, "OPTIONS": true, "ALL": true,
 	}
+	allowedMinRoles = map[string]bool{
+		"readonly": true,
+		"operator": true,
+		"pg-admin": true,
+	}
 	allowedManifestKeys = map[string]bool{
 		"id": true, "name": true, "version": true, "runtime": true,
 		"entry": true, "description": true, "routes": true,
-		"permissions": true, "limits": true, "checksumSha256": true,
+		"permissions": true, "limits": true, "assetPacks": true, "checksumSha256": true,
 	}
 	strippedHeaders = map[string]bool{
 		"authorization":             true,
@@ -107,17 +151,30 @@ func newPluginErrorDetails(status int, code, message string, details map[string]
 }
 
 type ManifestRoute struct {
-	Method       string         `json:"method"`
-	Path         string         `json:"path"`
-	Description  string         `json:"description,omitempty"`
-	ReadOnly     *bool          `json:"readOnly,omitempty"`
-	InputSchema  map[string]any `json:"inputSchema,omitempty"`
-	OutputSchema map[string]any `json:"outputSchema,omitempty"`
+	Method          string         `json:"method"`
+	Path            string         `json:"path"`
+	Description     string         `json:"description,omitempty"`
+	ReadOnly        *bool          `json:"readOnly,omitempty"`
+	MinRole         string         `json:"minRole,omitempty"`
+	Destructive     *bool          `json:"destructive,omitempty"`
+	RequiresConfirm *bool          `json:"requiresConfirm,omitempty"`
+	InputSchema     map[string]any `json:"inputSchema,omitempty"`
+	OutputSchema    map[string]any `json:"outputSchema,omitempty"`
 }
 
 type ManifestLimits struct {
 	MaxMemoryMb *int `json:"maxMemoryMb,omitempty"`
 	TimeoutMs   *int `json:"timeoutMs,omitempty"`
+}
+
+type AssetPack struct {
+	ID          string `json:"id"`
+	Source      string `json:"source"`
+	Sha256      string `json:"sha256"`
+	SizeBytes   *int64 `json:"sizeBytes,omitempty"`
+	MountPath   string `json:"mountPath,omitempty"`
+	Required    *bool  `json:"required,omitempty"`
+	Description string `json:"description,omitempty"`
 }
 
 type Manifest struct {
@@ -130,6 +187,7 @@ type Manifest struct {
 	Routes         []ManifestRoute `json:"routes"`
 	Permissions    []string        `json:"permissions"`
 	Limits         *ManifestLimits `json:"limits,omitempty"`
+	AssetPacks     []AssetPack     `json:"assetPacks,omitempty"`
 	ChecksumSha256 string          `json:"checksumSha256"`
 }
 
@@ -408,6 +466,7 @@ func ValidateZipEntrySafety(entryName string, externalAttrs uint32) (string, *Pl
 
 // ExtractZipBytesFromRequest extracts the uploaded .zip bytes from raw application/zip or multipart/form-data.
 func ExtractZipBytesFromRequest(contentType string, rawBody []byte) ([]byte, error) {
+	limits := ResolvePluginLimits()
 	if len(rawBody) == 0 {
 		return nil, newPluginError(400, "INVALID_ARCHIVE", "Empty upload body")
 	}
@@ -427,13 +486,13 @@ func ExtractZipBytesFromRequest(contentType string, rawBody []byte) ([]byte, err
 				return nil, newPluginError(400, "INVALID_ARCHIVE", "Invalid multipart/form-data payload")
 			}
 			if part.FormName() == "file" {
-				data, readErr := io.ReadAll(io.LimitReader(part, MaxPluginZipBytes+1))
+				data, readErr := io.ReadAll(io.LimitReader(part, limits.MaxPluginZipBytes+1))
 				_ = part.Close()
 				if readErr != nil {
 					return nil, newPluginError(400, "INVALID_ARCHIVE", "Failed reading multipart file field")
 				}
-				if len(data) > MaxPluginZipBytes {
-					return nil, newPluginError(413, "ARCHIVE_TOO_LARGE", fmt.Sprintf("Archive exceeds %d byte limit", MaxPluginZipBytes))
+				if int64(len(data)) > limits.MaxPluginZipBytes {
+					return nil, newPluginError(413, "ARCHIVE_TOO_LARGE", fmt.Sprintf("Archive exceeds %d byte limit", limits.MaxPluginZipBytes))
 				}
 				if len(data) == 0 {
 					return nil, newPluginError(400, "INVALID_ARCHIVE", "Uploaded file is empty")
@@ -445,16 +504,17 @@ func ExtractZipBytesFromRequest(contentType string, rawBody []byte) ([]byte, err
 		return nil, newPluginError(400, "INVALID_ARCHIVE", `Multipart upload requires a binary "file" field`)
 	}
 
-	if len(rawBody) > MaxPluginZipBytes {
-		return nil, newPluginError(413, "ARCHIVE_TOO_LARGE", fmt.Sprintf("Archive exceeds %d byte limit", MaxPluginZipBytes))
+	if int64(len(rawBody)) > limits.MaxPluginZipBytes {
+		return nil, newPluginError(413, "ARCHIVE_TOO_LARGE", fmt.Sprintf("Archive exceeds %d byte limit", limits.MaxPluginZipBytes))
 	}
 	return rawBody, nil
 }
 
 // ExtractZipSafely validates archive limits, Zip Slip, symlinks, and zip bombs using archive/zip.
 func ExtractZipSafely(zipBytes []byte) (map[string][]byte, error) {
-	if len(zipBytes) > MaxPluginZipBytes {
-		return nil, newPluginError(413, "ARCHIVE_TOO_LARGE", fmt.Sprintf("Archive exceeds %d byte limit", MaxPluginZipBytes))
+	limits := ResolvePluginLimits()
+	if int64(len(zipBytes)) > limits.MaxPluginZipBytes {
+		return nil, newPluginError(413, "ARCHIVE_TOO_LARGE", fmt.Sprintf("Archive exceeds %d byte limit", limits.MaxPluginZipBytes))
 	}
 	if len(zipBytes) < 22 {
 		return nil, newPluginError(400, "INVALID_ARCHIVE", "Uploaded payload is not a valid ZIP archive")
@@ -465,8 +525,8 @@ func ExtractZipSafely(zipBytes []byte) (map[string][]byte, error) {
 		return nil, newPluginError(400, "INVALID_ARCHIVE", fmt.Sprintf("Uploaded payload is not a valid ZIP archive: %v", err))
 	}
 
-	if len(zr.File) > MaxPluginEntryCount {
-		return nil, newPluginError(413, "ARCHIVE_TOO_LARGE", fmt.Sprintf("Archive contains %d entries, exceeding cap of %d", len(zr.File), MaxPluginEntryCount))
+	if len(zr.File) > limits.MaxPluginEntryCount {
+		return nil, newPluginError(413, "ARCHIVE_TOO_LARGE", fmt.Sprintf("Archive contains %d entries, exceeding cap of %d", len(zr.File), limits.MaxPluginEntryCount))
 	}
 
 	var totalDeclared uint64
@@ -490,16 +550,16 @@ func ExtractZipSafely(zipBytes []byte) (map[string][]byte, error) {
 		}
 
 		entryCount++
-		if entryCount > MaxPluginEntryCount {
-			return nil, newPluginError(413, "ARCHIVE_TOO_LARGE", fmt.Sprintf("Archive exceeds maximum entry count of %d", MaxPluginEntryCount))
+		if entryCount > limits.MaxPluginEntryCount {
+			return nil, newPluginError(413, "ARCHIVE_TOO_LARGE", fmt.Sprintf("Archive exceeds maximum entry count of %d", limits.MaxPluginEntryCount))
 		}
 
-		if f.UncompressedSize64 > MaxPluginUncompressedBytes || totalDeclared > MaxPluginUncompressedBytes-f.UncompressedSize64 {
-			return nil, newPluginError(413, "ZIP_BOMB_DETECTED", fmt.Sprintf("Archive exceeds %d uncompressed byte limit", MaxPluginUncompressedBytes))
+		if f.UncompressedSize64 > limits.MaxPluginUncompressedBytes || totalDeclared > limits.MaxPluginUncompressedBytes-f.UncompressedSize64 {
+			return nil, newPluginError(413, "ZIP_BOMB_DETECTED", fmt.Sprintf("Archive exceeds %d uncompressed byte limit", limits.MaxPluginUncompressedBytes))
 		}
 		totalDeclared += f.UncompressedSize64
 
-		if f.UncompressedSize64 > 64*1024 && f.CompressedSize64 > 0 && f.UncompressedSize64/f.CompressedSize64 > MaxPluginCompressionRatio {
+		if f.UncompressedSize64 > 64*1024 && f.CompressedSize64 > 0 && f.UncompressedSize64/f.CompressedSize64 > limits.MaxPluginCompressionRatio {
 			return nil, newPluginError(413, "ZIP_BOMB_DETECTED", fmt.Sprintf("Entry %s exceeds maximum compression ratio", normPath))
 		}
 
@@ -507,17 +567,17 @@ func ExtractZipSafely(zipBytes []byte) (map[string][]byte, error) {
 		if openErr != nil {
 			return nil, newPluginError(400, "INVALID_ARCHIVE", fmt.Sprintf("ZIP decompression failed: %v", openErr))
 		}
-		remaining := int64(MaxPluginUncompressedBytes - totalActual)
+		remaining := int64(limits.MaxPluginUncompressedBytes - totalActual)
 		data, readErr := io.ReadAll(io.LimitReader(rc, remaining+1))
 		_ = rc.Close()
 		if readErr != nil {
 			return nil, newPluginError(400, "INVALID_ARCHIVE", fmt.Sprintf("ZIP decompression failed: %v", readErr))
 		}
 		if int64(len(data)) > remaining {
-			return nil, newPluginError(413, "ZIP_BOMB_DETECTED", fmt.Sprintf("Archive exceeds %d uncompressed byte limit", MaxPluginUncompressedBytes))
+			return nil, newPluginError(413, "ZIP_BOMB_DETECTED", fmt.Sprintf("Archive exceeds %d uncompressed byte limit", limits.MaxPluginUncompressedBytes))
 		}
 		totalActual += uint64(len(data))
-		if totalActual > 64*1024 && uint64(len(zipBytes)) > 0 && totalActual/uint64(len(zipBytes)) > MaxPluginCompressionRatio {
+		if totalActual > 64*1024 && uint64(len(zipBytes)) > 0 && totalActual/uint64(len(zipBytes)) > limits.MaxPluginCompressionRatio {
 			return nil, newPluginError(413, "ZIP_BOMB_DETECTED", "Archive exceeds maximum decompression ratio")
 		}
 
@@ -620,7 +680,7 @@ func ValidateManifest(raw []byte) (*Manifest, *PluginHTTPError) {
 				continue
 			}
 			for rk := range rm {
-				if rk != "method" && rk != "path" && rk != "description" && rk != "readOnly" && rk != "inputSchema" && rk != "outputSchema" {
+				if rk != "method" && rk != "path" && rk != "description" && rk != "readOnly" && rk != "minRole" && rk != "destructive" && rk != "requiresConfirm" && rk != "inputSchema" && rk != "outputSchema" {
 					errs = append(errs, fmt.Sprintf("routes[%d] has unexpected property: %s", idx, rk))
 				}
 			}
@@ -635,8 +695,8 @@ func ValidateManifest(raw []byte) (*Manifest, *PluginHTTPError) {
 			route := ManifestRoute{Method: mVal, Path: pVal}
 			if rawDesc, exists := rm["description"]; exists && rawDesc != nil {
 				desc, dOk := rawDesc.(string)
-				if !dOk || len(desc) > 240 {
-					errs = append(errs, fmt.Sprintf("routes[%d].description must be a string <= 240 chars", idx))
+				if !dOk || len(desc) > 280 {
+					errs = append(errs, fmt.Sprintf("routes[%d].description must be a string <= 280 chars", idx))
 				} else {
 					route.Description = desc
 				}
@@ -648,6 +708,32 @@ func ValidateManifest(raw []byte) (*Manifest, *PluginHTTPError) {
 				} else {
 					roCopy := ro
 					route.ReadOnly = &roCopy
+				}
+			}
+			if rawMR, exists := rm["minRole"]; exists && rawMR != nil {
+				mr, mrOk := rawMR.(string)
+				if !mrOk || !allowedMinRoles[mr] {
+					errs = append(errs, fmt.Sprintf("routes[%d].minRole must be readonly, operator, or pg-admin", idx))
+				} else {
+					route.MinRole = mr
+				}
+			}
+			if rawDest, exists := rm["destructive"]; exists && rawDest != nil {
+				dv, dOk := rawDest.(bool)
+				if !dOk {
+					errs = append(errs, fmt.Sprintf("routes[%d].destructive must be a boolean", idx))
+				} else {
+					dCopy := dv
+					route.Destructive = &dCopy
+				}
+			}
+			if rawConf, exists := rm["requiresConfirm"]; exists && rawConf != nil {
+				cv, cOk := rawConf.(bool)
+				if !cOk {
+					errs = append(errs, fmt.Sprintf("routes[%d].requiresConfirm must be a boolean", idx))
+				} else {
+					cCopy := cv
+					route.RequiresConfirm = &cCopy
 				}
 			}
 			if rawIn, exists := rm["inputSchema"]; exists && rawIn != nil {
@@ -716,6 +802,83 @@ func ValidateManifest(raw []byte) (*Manifest, *PluginHTTPError) {
 				}
 			}
 			manifest.Limits = limits
+		}
+	}
+
+	if rawPacks, hasPacks := obj["assetPacks"]; hasPacks && rawPacks != nil {
+		packsArr, ok := rawPacks.([]any)
+		if !ok || len(packsArr) > 16 {
+			errs = append(errs, "assetPacks must be an array (max 16)")
+		} else {
+			seenPacks := make(map[string]bool, len(packsArr))
+			manifest.AssetPacks = make([]AssetPack, 0, len(packsArr))
+			for idx, item := range packsArr {
+				pm, ok := item.(map[string]any)
+				if !ok {
+					errs = append(errs, fmt.Sprintf("assetPacks[%d] must be an object", idx))
+					continue
+				}
+				for pk := range pm {
+					if pk != "id" && pk != "source" && pk != "sha256" && pk != "sizeBytes" && pk != "mountPath" && pk != "required" && pk != "description" {
+						errs = append(errs, fmt.Sprintf("assetPacks[%d] has unexpected property: %s", idx, pk))
+					}
+				}
+				pack := AssetPack{}
+				pid, pidOk := pm["id"].(string)
+				if !pidOk || !pluginIDRe.MatchString(pid) || seenPacks[pid] {
+					errs = append(errs, fmt.Sprintf("assetPacks[%d].id is invalid or duplicate", idx))
+				} else {
+					seenPacks[pid] = true
+					pack.ID = pid
+				}
+				src, srcOk := pm["source"].(string)
+				if !srcOk || len(src) < 10 || len(src) > 512 || !assetSourceRe.MatchString(src) {
+					errs = append(errs, fmt.Sprintf("assetPacks[%d].source must be an https:// or agent-hub:// URI without credentials", idx))
+				} else {
+					pack.Source = src
+				}
+				psha, pshaOk := pm["sha256"].(string)
+				if !pshaOk || !sha256Re.MatchString(psha) {
+					errs = append(errs, fmt.Sprintf("assetPacks[%d].sha256 must be a 64-char lowercase hex string", idx))
+				} else {
+					pack.Sha256 = psha
+				}
+				if rawSize, exists := pm["sizeBytes"]; exists && rawSize != nil {
+					sz, szOk := jsonInt(rawSize)
+					if !szOk || sz < 1 || int64(sz) > MaxAssetPackBytes {
+						errs = append(errs, fmt.Sprintf("assetPacks[%d].sizeBytes must be integer 1..%d", idx, MaxAssetPackBytes))
+					} else {
+						sz64 := int64(sz)
+						pack.SizeBytes = &sz64
+					}
+				}
+				if rawMount, exists := pm["mountPath"]; exists && rawMount != nil {
+					mp, mpOk := rawMount.(string)
+					if !mpOk || len(mp) < 1 || len(mp) > 128 || strings.HasPrefix(mp, "/") || strings.Contains(mp, "..") || !assetMountRe.MatchString(mp) {
+						errs = append(errs, fmt.Sprintf("assetPacks[%d].mountPath must be a safe relative POSIX path", idx))
+					} else {
+						pack.MountPath = mp
+					}
+				}
+				if rawReq, exists := pm["required"]; exists && rawReq != nil {
+					rv, rOk := rawReq.(bool)
+					if !rOk {
+						errs = append(errs, fmt.Sprintf("assetPacks[%d].required must be a boolean", idx))
+					} else {
+						rCopy := rv
+						pack.Required = &rCopy
+					}
+				}
+				if rawDesc, exists := pm["description"]; exists && rawDesc != nil {
+					dv, dOk := rawDesc.(string)
+					if !dOk || len(dv) > 240 {
+						errs = append(errs, fmt.Sprintf("assetPacks[%d].description must be a string <= 240 chars", idx))
+					} else {
+						pack.Description = dv
+					}
+				}
+				manifest.AssetPacks = append(manifest.AssetPacks, pack)
+			}
 		}
 	}
 

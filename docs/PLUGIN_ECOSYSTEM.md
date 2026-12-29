@@ -169,11 +169,12 @@ To benchmark runtimes against a shared datastore and let agents safely manage da
   - `minRole`: `"readonly"` (rank `0`), `"operator"` (rank `1`), or `"pg-admin"` (rank `2`).
   - `destructive`: explicit boolean overriding HTTP-method `destructiveHint` inference.
   - `requiresConfirm`: requires an explicit `confirm` string when `dry_run !== true`.
-- **Canonical contract & Phase 1 plugins:**
+- **Canonical contract & plugins (all 4 languages):**
   - Contract: [`docs/db-contract/pg-manager-contract.json`](./db-contract/pg-manager-contract.json) (31 routes including 5 standardized `/bench/*` routes).
   - Node.js plugin: `templates/plugins/pg-manager-node/` (`pg-core.mjs`, `index.mjs`, `manifest.json`, `pg-core.test.mjs`).
   - Python plugin: `templates/plugins/pg-manager-python/` (`pg_core.py`, `main.py`, `manifest.json`, `test_pg_core.py`).
-  - Phase 2 (Docker-gated): Go `wazero` `servant_db` host bridge over pure-Go `pgx/v5` (`CGO_ENABLED=0`) and PHP `pdo_pgsql` across CLI, FPM, and FrankenPHP.
+  - Go plugin (Phase 2, build Docker-gated): `templates/plugins/pg-manager-go/` (`pg_core.go`, `main.go`, `pg_core_test.go`, `manifest.template.json` awaiting compiled `plugin.wasm` SHA-256) backed by the pure-Go `servant_db` host bridge (`templates/go/pg_bridge.go`, `templates/go-fiber/pg_bridge.go`, `CGO_ENABLED=0`).
+  - PHP plugin (Phase 2, execution Docker-gated): `templates/plugins/pg-manager-php/` (`pg_core.php`, `index.php` FrankenPHP worker-safe closure, `manifest.json` with real SHA-256, `pg_core_test.php`) using `PDO` + `pdo_pgsql` (`PDO::ATTR_EMULATE_PREPARES => false`) across all 3 PHP Dockerfiles.
 - Full plan, 3-tier role mapping, and security guardrails: [PostgreSQL Full-CRUD & Benchmark Plugin Plan](./PG_PLUGIN_ECOSYSTEM_PLAN.md).
 
 ---
@@ -202,5 +203,5 @@ Code plugins declare external packs in `manifest.json` using `assetPacks` (max 1
 ]
 ```
 
-> **Proxy & Runtime Alignment**: When raising `MAX_PLUGIN_ZIP_BYTES` above `5 MiB` on larger VPSes, align reverse-proxy body limits (`nginx client_max_body_size`, currently `8m` in `templates/php-fpm-nginx/nginx.conf`), PHP `upload_max_filesize`/`post_max_size`, and Fastify `bodyLimit` together. Go & PHP env-configurable caps and `assetPacks` validation follow in Phase 2 alongside `db:postgres`.
+> **Proxy & Runtime Alignment**: Env-capped `MAX_PLUGIN_*` limits and `assetPacks` validation are now implemented across **all 9 templates** (`node`, `node-fastify`, `python`, `python-fastapi`, `go`, `go-fiber`, `php`, `php-frankenphp`, `php-fpm-nginx`). When raising `MAX_PLUGIN_ZIP_BYTES` above `5 MiB` on larger VPSes, align reverse-proxy body limits (`nginx client_max_body_size`, currently `8m` in `templates/php-fpm-nginx/nginx.conf`), PHP `upload_max_filesize`/`post_max_size`, and Fastify `bodyLimit` together.
 

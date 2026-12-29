@@ -71,9 +71,9 @@ chmod +x ./scripts/test-plugins.sh
 VARIANT=all ./scripts/test-plugins.sh
 ```
 
-### 5. PostgreSQL Full-CRUD & Benchmark Plugin Ecosystem (Phase 1)
+### 5. PostgreSQL Full-CRUD & Benchmark Plugin Ecosystem (All 4 Languages)
 
-Manage and benchmark a single shared `postgres:17-alpine` container across SERVANT runtimes via `pg-manager` plugins (`db:postgres` permission, 3-tier `readonly` / `operator` / `pg-admin` roles, `confirm` guards on destructive routes):
+Manage and benchmark a single shared `postgres:17-alpine` container across all 9 SERVANT runtimes via `pg-manager` plugins (`db:postgres` permission, 3-tier `readonly` / `operator` / `pg-admin` roles, `confirm` guards on destructive routes, Option C `assetPacks` & env-capped limits):
 
 ```bash
 # Start shared PostgreSQL 17 with idempotent 3-tier roles (servant_ro, servant_rw, servant_admin)
@@ -82,6 +82,10 @@ docker compose -f docker-compose.postgres.yml up -d
 # Run Node & Python unit/security suites locally
 node --test templates/plugins/pg-manager-node/pg-core.test.mjs
 python3 -m unittest templates/plugins/pg-manager-python/test_pg_core.py
+
+# Go & PHP unit suites (run where go/php/docker are installed)
+# go test ./templates/plugins/pg-manager-go/...
+# php templates/plugins/pg-manager-php/pg_core_test.php
 
 # Run cross-language HTTP benchmark harness against active servers
 ./scripts/bench-postgres.sh
