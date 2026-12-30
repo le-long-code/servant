@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -48,9 +50,254 @@ function sanitizeFtsQuery(raw) {
   return tokens.map((tok) => `"${tok}"*`).join(' OR ');
 }
 
+const BLOCKED_WEBHOOK_HOSTNAMES = new Set([
+  'localhost',
+  'metadata',
+  'metadata.goog',
+  'metadata.google.internal',
+]);
+
+const BLOCKED_WEBHOOK_SUFFIXES = ['.localhost', '.local', '.internal'];
+
+const BLOCKED_IPV4_CIDRS = [
+  ['0.0.0.0', 8],       // RFC 1122 "this network" / unspecified
+  ['10.0.0.0', 8],      // RFC 1918 private
+  ['100.64.0.0', 10],   // RFC 6598 shared address space (CGNAT)
+  ['127.0.0.0', 8],     // RFC 1122 loopback
+  ['169.254.0.0', 16],  // RFC 3927 link-local & cloud metadata (169.254.169.254)
+  ['172.16.0.0', 12],   // RFC 1918 private
+  ['192.0.0.0', 24],    // RFC 6890 IETF protocol assignments
+  ['192.0.2.0', 24],    // RFC 5737 TEST-NET-1
+  ['192.168.0.0', 16],  // RFC 1918 private
+  ['198.18.0.0', 15],   // RFC 2544 benchmarking
+  ['198.51.100.0', 24], // RFC 5737 TEST-NET-2
+  ['203.0.113.0', 24],  // RFC 5737 TEST-NET-3
+  ['224.0.0.0', 4],     // RFC 5771 multicast
+  ['240.0.0.0', 4],     // RFC 1112 reserved & broadcast
+];
+
+function ipv4ToInt(ip) {
+  const parts = ip.split('.');
+  if (parts.length !== 4) {
+    return null;
+  }
+  let out = 0;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) {
+      return null;
+    }
+    const n = Number(part);
+    if (n < 0 || n > 255) {
+      return null;
+    }
+    out = ((out << 8) | n) >>> 0;
+  }
+  return out;
+}
+
+function expandIpv6(raw) {
+  let addr = raw.toLowerCase();
+  if (addr.includes('.')) {
+    const lastColon = addr.lastIndexOf(':');
+    if (lastColon === -1) {
+      return null;
+    }
+    const v4Int = ipv4ToInt(addr.slice(lastColon + 1));
+    if (v4Int === null) {
+      return null;
+    }
+    const hi = ((v4Int >>> 16) & 0xffff).toString(16);
+    const lo = (v4Int & 0xffff).toString(16);
+    addr = `${addr.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+  const halves = addr.split('::');
+  if (halves.length > 2) {
+    return null;
+  }
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = 8 - left.length - right.length;
+  if (halves.length === 1 ? missing !== 0 : missing < 0) {
+    return null;
+  }
+  const groups = halves.length === 2
+    ? [...left, ...new Array(missing).fill('0'), ...right]
+    : left;
+  if (groups.length !== 8) {
+    return null;
+  }
+  const nums = [];
+  for (const g of groups) {
+    if (!/^[0-9a-f]{1,4}$/.test(g)) {
+      return null;
+    }
+    nums.push(Number.parseInt(g, 16));
+  }
+  return nums;
+}
+
+export function parseWebhookAllowedHosts(raw) {
+  if (Array.isArray(raw)) {
+    return raw
+      .map((s) => String(s || '').trim().toLowerCase().replace(/\.+$/, ''))
+      .filter(Boolean);
+  }
+  return String(raw || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase().replace(/\.+$/, ''))
+    .filter(Boolean);
+}
+
+export function isBlockedWebhookIp(rawIp) {
+  const cleaned = String(rawIp || '')
+    .trim()
+    .replace(/^\[|\]$/g, '')
+    .split('%')[0];
+  const family = net.isIP(cleaned);
+  if (family === 4) {
+    const ipInt = ipv4ToInt(cleaned);
+    if (ipInt === null) {
+      return true;
+    }
+    for (const [base, prefix] of BLOCKED_IPV4_CIDRS) {
+      const baseInt = ipv4ToInt(base);
+      const mask = prefix === 0 ? 0 : ((0xffffffff << (32 - prefix)) >>> 0);
+      if ((ipInt & mask) === (baseInt & mask)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (family === 6) {
+    const g = expandIpv6(cleaned);
+    if (!g) {
+      return true;
+    }
+    const isAllZero = g.every((n) => n === 0);
+    if (isAllZero) {
+      return true; // ::
+    }
+    if (g.slice(0, 7).every((n) => n === 0) && g[7] === 1) {
+      return true; // ::1 loopback
+    }
+    if (g.slice(0, 6).every((n) => n === 0)) {
+      return true; // ::/96 deprecated IPv4-compatible
+    }
+    if (g.slice(0, 5).every((n) => n === 0) && g[5] === 0xffff) {
+      // ::ffff:0:0/96 IPv4-mapped IPv6
+      const v4 = `${(g[6] >>> 8) & 0xff}.${g[6] & 0xff}.${(g[7] >>> 8) & 0xff}.${g[7] & 0xff}`;
+      return isBlockedWebhookIp(v4);
+    }
+    if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) {
+      return true; // 64:ff9b::/96 NAT64 well-known prefix
+    }
+    if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0x0001) {
+      return true; // 64:ff9b:1::/48 NAT64 local-use
+    }
+    if ((g[0] & 0xfe00) === 0xfc00) {
+      return true; // fc00::/7 ULA
+    }
+    if ((g[0] & 0xffc0) === 0xfe80) {
+      return true; // fe80::/10 link-local
+    }
+    if ((g[0] & 0xffc0) === 0xfec0) {
+      return true; // fec0::/10 deprecated site-local
+    }
+    if ((g[0] & 0xff00) === 0xff00) {
+      return true; // ff00::/8 multicast
+    }
+    if (g[0] === 0x2001 && g[1] === 0x0db8) {
+      return true; // 2001:db8::/32 documentation
+    }
+    if (g[0] === 0x2002) {
+      return true; // 2002::/16 6to4
+    }
+    return false;
+  }
+  return true;
+}
+
+function normalizeWebhookHostname(rawHostname) {
+  return String(rawHostname || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '');
+}
+
+function isBlockedWebhookHostname(hostname) {
+  if (!hostname) {
+    return true;
+  }
+  if (BLOCKED_WEBHOOK_HOSTNAMES.has(hostname)) {
+    return true;
+  }
+  return BLOCKED_WEBHOOK_SUFFIXES.some((suffix) => hostname.endsWith(suffix));
+}
+
+export function validateWebhookUrl(target, { allowedHosts = [] } = {}) {
+  let parsed;
+  try {
+    parsed = new URL(String(target || ''));
+  } catch {
+    throw new StoreError('INVALID_JOB_TARGET', 'Webhook target must be a valid http:// or https:// URL', 400);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new StoreError('INVALID_JOB_TARGET', 'Webhook target protocol must be http: or https:', 400);
+  }
+  if (parsed.username || parsed.password) {
+    throw new StoreError('INVALID_JOB_TARGET', 'Webhook target must not contain embedded credentials', 400);
+  }
+  const hostname = normalizeWebhookHostname(parsed.hostname);
+  if (isBlockedWebhookHostname(hostname)) {
+    throw new StoreError('WEBHOOK_TARGET_BLOCKED', `Webhook target host "${hostname}" is blocked`, 403);
+  }
+  const normalizedAllowed = parseWebhookAllowedHosts(allowedHosts);
+  if (normalizedAllowed.length > 0 && !normalizedAllowed.includes(hostname)) {
+    throw new StoreError('WEBHOOK_HOST_NOT_ALLOWED', `Webhook host "${hostname}" is not in WEBHOOK_ALLOWED_HOSTS`, 403);
+  }
+  if (net.isIP(hostname) !== 0 && isBlockedWebhookIp(hostname)) {
+    throw new StoreError('WEBHOOK_TARGET_BLOCKED', `Webhook target IP "${hostname}" is in a blocked range`, 403);
+  }
+  return { url: parsed.toString(), hostname, isLiteralIp: net.isIP(hostname) !== 0 };
+}
+
+export async function assertSafeWebhookTarget(target, { allowedHosts = [], dnsLookup = null } = {}) {
+  const checked = validateWebhookUrl(target, { allowedHosts });
+  if (checked.isLiteralIp) {
+    return checked.url;
+  }
+  const lookupFn = dnsLookup || ((host, opts) => dns.lookup(host, opts));
+  let records;
+  try {
+    records = await lookupFn(checked.hostname, { all: true, verbatim: true });
+  } catch (err) {
+    throw new StoreError(
+      'WEBHOOK_DNS_FAILED',
+      `Failed to resolve webhook host "${checked.hostname}": ${err?.message || 'DNS error'}`,
+      403
+    );
+  }
+  const list = Array.isArray(records) ? records : records ? [records] : [];
+  if (list.length === 0) {
+    throw new StoreError('WEBHOOK_DNS_FAILED', `Webhook host "${checked.hostname}" returned no DNS addresses`, 403);
+  }
+  for (const entry of list) {
+    const addr = typeof entry === 'string' ? entry : entry?.address;
+    if (!addr || isBlockedWebhookIp(addr)) {
+      throw new StoreError(
+        'WEBHOOK_TARGET_BLOCKED',
+        `Webhook host "${checked.hostname}" resolves to a blocked IP address`,
+        403
+      );
+    }
+  }
+  return checked.url;
+}
+
 /**
  * Inspect database backend selection.
- * Default is embedded SQLite (node:sqlite) with journal_mode=DELETE & busy_timeout=5000.
+ * Default is embedded SQLite (node:sqlite) with journal_mode=DELETE, synchronous=NORMAL & busy_timeout=5000.
  * PostgreSQL is supported as an external scale adapter contract via DATABASE_URL.
  */
 export function resolveStorageBackend(env = process.env) {
@@ -68,15 +315,17 @@ export function resolveStorageBackend(env = process.env) {
   return {
     backend: 'sqlite',
     configured: true,
-    note: 'Embedded SQLite (DELETE journal mode, busy_timeout=5000, FTS5 enabled).',
+    note: 'Embedded SQLite (DELETE journal mode, synchronous=NORMAL, busy_timeout=5000, FTS5 enabled).',
   };
 }
 
 export class AgentStateStore {
-  constructor({ dataDir, dbPath, webhookSecret = '' }) {
+  constructor({ dataDir, dbPath, webhookSecret = '', webhookAllowedHosts = [], dnsLookup = null }) {
     this.dataDir = dataDir;
     this.dbPath = dbPath || path.join(this.dataDir, 'agent-hub.sqlite');
     this.webhookSecret = String(webhookSecret || '').trim();
+    this.webhookAllowedHosts = parseWebhookAllowedHosts(webhookAllowedHosts);
+    this.dnsLookup = typeof dnsLookup === 'function' ? dnsLookup : null;
     if (this.dbPath !== ':memory:') {
       fs.mkdirSync(path.dirname(this.dbPath), { recursive: true });
     }
@@ -85,10 +334,11 @@ export class AgentStateStore {
   }
 
   initSchema() {
-    // Verified PapiHost Hub standard: DELETE journal mode + busy_timeout=5000
+    // Verified PapiHost Hub standard: DELETE journal mode + synchronous=NORMAL + busy_timeout=5000
     // avoids stale -wal/-shm corruption across restarts and networked volumes.
     this.db.exec(`
       PRAGMA journal_mode = DELETE;
+      PRAGMA synchronous = NORMAL;
       PRAGMA busy_timeout = 5000;
       PRAGMA foreign_keys = ON;
 
@@ -526,6 +776,9 @@ export class AgentStateStore {
     if (kind !== 'webhook' && kind !== 'internal_note') {
       throw new StoreError('INVALID_JOB_KIND', 'kind must be webhook or internal_note');
     }
+    const normalizedTarget = kind === 'webhook'
+      ? validateWebhookUrl(target, { allowedHosts: this.webhookAllowedHosts }).url
+      : target;
     if (idempotencyKey) {
       const existing = this.db
         .prepare('SELECT * FROM jobs WHERE idempotency_key = ?')
@@ -545,14 +798,14 @@ export class AgentStateStore {
         `INSERT INTO jobs (id, workspace, idempotency_key, kind, target, payload_json, run_at, interval_seconds, status, lease_until, attempts, max_attempts, last_error, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, 0, ?, NULL, ?, ?)`
       )
-      .run(id, workspace, idempotencyKey || null, kind, target, JSON.stringify(payload || {}), scheduledAt, boundedInterval, boundedMax, ts, ts);
+      .run(id, workspace, idempotencyKey || null, kind, normalizedTarget, JSON.stringify(payload || {}), scheduledAt, boundedInterval, boundedMax, ts, ts);
 
     this.recordActivity({
       workspace,
       actor,
       action: 'scheduler.enqueue',
       target: id,
-      summary: `Scheduled ${kind} -> ${target}`,
+      summary: `Scheduled ${kind} -> ${normalizedTarget}`,
     });
 
     return this.formatJob(this.db.prepare('SELECT * FROM jobs WHERE id = ?').get(id));
@@ -662,13 +915,23 @@ export class AgentStateStore {
           respStatus = out?.status ?? (ok ? 200 : 500);
           errMsg = ok ? null : String(out?.error || 'Executor failed');
         } else {
+          const safeTarget = await assertSafeWebhookTarget(row.target, {
+            allowedHosts: this.webhookAllowedHosts,
+            dnsLookup: this.dnsLookup,
+          });
           const bodyStr = JSON.stringify({ jobId: row.id, workspace: row.workspace, attempt, payload });
           const headers = { 'Content-Type': 'application/json' };
           const sig = this.signWebhookPayload(bodyStr);
           if (sig) {
             headers['X-Servant-Signature'] = sig;
           }
-          const resp = await fetch(row.target, { method: 'POST', headers, body: bodyStr });
+          const resp = await fetch(safeTarget, {
+            method: 'POST',
+            headers,
+            body: bodyStr,
+            redirect: 'error',
+            signal: AbortSignal.timeout(10_000),
+          });
           respStatus = resp.status;
           ok = resp.ok;
           if (!ok) {

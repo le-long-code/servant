@@ -6,7 +6,12 @@ import path from 'node:path';
 import test from 'node:test';
 import zlib from 'node:zlib';
 import { createAgentHubServer, PROTOCOL_VERSION, SERVER_VERSION } from './server.mjs';
-import { AgentStateStore } from './state-store.mjs';
+import {
+  AgentStateStore,
+  assertSafeWebhookTarget,
+  isBlockedWebhookIp,
+  StoreError,
+} from './state-store.mjs';
 import {
   ZipSecurityError,
   buildZipBuffer,
@@ -122,7 +127,7 @@ test('fail-closed 503 when MCP tokens are unset', async (t) => {
   assert.equal(res.json.error.data.code, 'MCP_TOKEN_UNCONFIGURED');
 });
 
-test('SQLite pragmas honor DELETE journal mode and busy_timeout=5000', (t) => {
+test('SQLite pragmas honor DELETE journal mode, synchronous=NORMAL, and busy_timeout=5000', (t) => {
   const dir = makeTempDir();
   const store = new AgentStateStore({ dataDir: dir });
   t.after(() => {
@@ -130,9 +135,11 @@ test('SQLite pragmas honor DELETE journal mode and busy_timeout=5000', (t) => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
   const jm = store.db.prepare('PRAGMA journal_mode').get();
+  const sync = store.db.prepare('PRAGMA synchronous').get();
   const bt = store.db.prepare('PRAGMA busy_timeout').get();
   const fk = store.db.prepare('PRAGMA foreign_keys').get();
   assert.equal(String(jm.journal_mode).toLowerCase(), 'delete');
+  assert.equal(Number(sync.synchronous), 1); // 1 = NORMAL
   assert.equal(Number(bt.timeout), 5000);
   assert.equal(Number(fk.foreign_keys), 1);
 });
@@ -419,6 +426,12 @@ test('Memory FTS5, durable scheduler with HMAC/backoff/dead_letter, CMS leasing 
     mcpToken: 'op-current',
     webhookSecret,
     webhookAllowedHosts: ['hooks.example'],
+    dnsLookup: async (host) => {
+      if (host === 'hooks.example') {
+        return [{ address: '93.184.216.34', family: 4 }];
+      }
+      throw new Error(`ENOTFOUND ${host}`);
+    },
     jobExecutor: async (job) => {
       if (job.payload?.alwaysFail) {
         return { ok: false, status: 500, error: 'boom' };
@@ -569,3 +582,129 @@ test('Memory FTS5, durable scheduler with HMAC/backoff/dead_letter, CMS leasing 
   const activity = await callTool(baseUrl, 'cms_activity_tail', { limit: 5 });
   assert.ok(activity.result.structuredContent.count > 0);
 });
+
+test('SSRF guard blocks private, loopback, metadata, IPv6-mapped IPs, credentials, and DNS rebinding', async (t) => {
+  // IP classifier coverage
+  const blockedIps = [
+    '0.0.0.0',
+    '10.0.0.1',
+    '100.64.0.10',
+    '127.0.0.1',
+    '127.255.255.254',
+    '169.254.169.254',
+    '172.16.0.1',
+    '172.31.255.254',
+    '192.168.1.10',
+    '192.0.2.1',
+    '224.0.0.1',
+    '255.255.255.255',
+    '::',
+    '::1',
+    '[::1]',
+    'fc00::1',
+    'fd12:3456::1',
+    'fe80::1%eth0',
+    'ff02::1',
+    '::ffff:127.0.0.1',
+    '::ffff:169.254.169.254',
+    '::ffff:10.0.0.5',
+    '64:ff9b::127.0.0.1',
+    '2002:7f00:0001::',
+  ];
+  for (const ip of blockedIps) {
+    assert.equal(isBlockedWebhookIp(ip), true, `expected ${ip} to be blocked`);
+  }
+  const publicIps = ['93.184.216.34', '8.8.8.8', '1.1.1.1', '::ffff:93.184.216.34', '2606:2800:220:1:248:1893:25c8:1946'];
+  for (const ip of publicIps) {
+    assert.equal(isBlockedWebhookIp(ip), false, `expected ${ip} to be allowed`);
+  }
+
+  // Even when allowlisted, private/loopback/metadata/rebound targets are rejected
+  const dnsMap = {
+    'public.example': [{ address: '93.184.216.34', family: 4 }],
+    'private.example': [{ address: '10.0.0.5', family: 4 }],
+    'meta.example': [{ address: '169.254.169.254', family: 4 }],
+    'v6map.example': [{ address: '::ffff:127.0.0.1', family: 6 }],
+    'mixed.example': [
+      { address: '93.184.216.34', family: 4 },
+      { address: '192.168.1.5', family: 4 },
+    ],
+  };
+  let rebindIp = '93.184.216.34';
+  const lookup = async (host) => {
+    if (host === 'rebind.example') {
+      return [{ address: rebindIp, family: 4 }];
+    }
+    if (dnsMap[host]) {
+      return dnsMap[host];
+    }
+    throw new Error(`ENOTFOUND ${host}`);
+  };
+
+  const allowedHosts = ['public.example', 'private.example', 'meta.example', 'v6map.example', 'mixed.example', 'rebind.example', 'localhost', 'metadata.google.internal', '127.0.0.1', '169.254.169.254', '::1', 'missing.example'];
+
+  await assert.equal(
+    await assertSafeWebhookTarget('https://public.example/hook', { allowedHosts, dnsLookup: lookup }),
+    'https://public.example/hook'
+  );
+
+  for (const blockedUrl of [
+    'http://127.0.0.1/hook',
+    'http://0x7f000001/hook',
+    'http://2130706433/hook',
+    'http://169.254.169.254/latest/meta-data/',
+    'http://[::1]:8080/hook',
+    'http://localhost/hook',
+    'http://metadata.google.internal/computeMetadata/v1/',
+    'https://user:pass@public.example/hook',
+    'https://private.example/hook',
+    'https://meta.example/hook',
+    'https://v6map.example/hook',
+    'https://mixed.example/hook',
+  ]) {
+    await assert.rejects(
+      () => assertSafeWebhookTarget(blockedUrl, { allowedHosts, dnsLookup: lookup }),
+      (err) => err instanceof StoreError && ['WEBHOOK_TARGET_BLOCKED', 'INVALID_JOB_TARGET'].includes(err.code),
+      `expected ${blockedUrl} to be rejected`
+    );
+  }
+
+  await assert.rejects(
+    () => assertSafeWebhookTarget('https://missing.example/hook', { allowedHosts, dnsLookup: lookup }),
+    (err) => err instanceof StoreError && err.code === 'WEBHOOK_DNS_FAILED'
+  );
+
+  // Direct store enqueue rejects literal private IP; DNS rebinding is caught at tickDueJobs time
+  const dir = makeTempDir();
+  const store = new AgentStateStore({
+    dataDir: dir,
+    webhookAllowedHosts: allowedHosts,
+    dnsLookup: lookup,
+  });
+  t.after(() => {
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  assert.throws(
+    () => store.enqueueJob({ target: 'http://169.254.169.254/latest/meta-data/' }),
+    (err) => err instanceof StoreError && err.code === 'WEBHOOK_TARGET_BLOCKED'
+  );
+
+  // Enqueue while host resolves to public IP, then simulate DNS rebinding to loopback before tick
+  rebindIp = '93.184.216.34';
+  const job = store.enqueueJob({
+    target: 'https://rebind.example/hook',
+    payload: { hello: 'world' },
+    maxAttempts: 1,
+  });
+  assert.equal(job.status, 'pending');
+
+  rebindIp = '127.0.0.1';
+  const tickOut = await store.tickDueJobs({ now: new Date(Date.now() + 1000) });
+  assert.equal(tickOut.processed, 1);
+  assert.equal(tickOut.results[0].ok, false);
+  assert.equal(tickOut.results[0].status, 'dead_letter');
+  assert.match(tickOut.results[0].error || '', /blocked IP/i);
+});
+

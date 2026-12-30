@@ -112,4 +112,60 @@ $r7 = PgManagerCore::handle([
 assertEq(200, $r7['status'], 'bench tx status');
 assertEq(true, $r7['body']['txOk'], 'bench tx ok');
 
-echo "PASS: 3/3 pg-manager-php test groups passed\n";
+// 4. Hardened /sql lexical guard tests
+$runSql = static function (array $body) use ($pools): array {
+    return PgManagerCore::handle([
+        'method' => 'POST',
+        'path' => '/sql',
+        'headers' => ['x-servant-mcp-role' => 'pg-admin', 'x-servant-confirm' => 'EXECUTE'],
+        'body' => $body,
+    ], $pools);
+};
+
+$blockedSql = [
+    ['SELECT 1; DROP TABLE users', 'STACKED_QUERY_FORBIDDEN'],
+    ['SELECT 1; ;', 'STACKED_QUERY_FORBIDDEN'],
+    ['/* lead */ CREATE TABLE t (id int); DROP TABLE u', 'STACKED_QUERY_FORBIDDEN'],
+    ["SELECT E'it\\'s'; DROP TABLE users", 'STACKED_QUERY_FORBIDDEN'],
+    ['SELECT $$ok$$; DROP TABLE users', 'STACKED_QUERY_FORBIDDEN'],
+    ['WITH d AS (DELETE FROM items RETURNING *) SELECT * FROM d', 'WRITABLE_CTE_FORBIDDEN'],
+    ['/* sneaky */ WITH u AS (UPDATE items SET x = 1 RETURNING *) SELECT * FROM u', 'WRITABLE_CTE_FORBIDDEN'],
+    ["-- line comment\n/* /* nested */ */\nWITH i AS (INSERT INTO items VALUES (1) RETURNING *) SELECT * FROM i", 'WRITABLE_CTE_FORBIDDEN'],
+    ['/* comment */ SELECT * FROM items INTO backup_items', 'WRITE_SQL_FORBIDDEN'],
+    ['EXPLAIN ANALYZE DELETE FROM items', 'WRITE_SQL_FORBIDDEN'],
+    ['/* bypass */ SET statement_timeout = 0', 'SQL_NOT_ALLOWED'],
+    ["-- bypass\nALTER SYSTEM SET shared_buffers = '1GB'", 'SQL_NOT_ALLOWED'],
+    ['DELETE FROM items WHERE id = 1', 'SQL_NOT_ALLOWED'],
+    ['/* only a comment */', 'INVALID_SQL'],
+    ['/* unterminated comment SELECT 1', 'INVALID_SQL'],
+    ["SELECT 1\0", 'INVALID_SQL'],
+];
+foreach ($blockedSql as [$sql, $expectedCode]) {
+    $res = $runSql(['sql' => $sql]);
+    assertEq(400, $res['status'], "sql blocked status: {$sql}");
+    assertEq($expectedCode, $res['body']['code'], "sql blocked code: {$sql}");
+}
+
+$roDdl = $runSql(['sql' => '/* ok */ CREATE TABLE temp_items (id int)', 'readOnly' => true]);
+assertEq(400, $roDdl['status'], 'ddl rejected in readOnly');
+assertEq('READ_ONLY_SQL_VIOLATION', $roDdl['body']['code'], 'ddl readOnly code');
+
+$okDdl = $runSql(['sql' => '/* migration */ CREATE INDEX idx_items ON public.items (id);']);
+assertEq(200, $okDdl['status'], 'ddl allowed in admin mode');
+assertEq('ddl', $okDdl['body']['sqlKind'], 'ddl sqlKind');
+
+$okQueries = [
+    "/* lead */ /* /* nested */ */ SELECT 'DELETE; DROP TABLE x' AS \"insert\", created_at FROM items; -- trailing",
+    "-- header\nWITH RECURSIVE t AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM t WHERE n < 3) SELECT * FROM t",
+    'EXPLAIN SELECT id FROM items WHERE id = ?',
+];
+foreach ($okQueries as $sql) {
+    $admin->queries = [];
+    $res = $runSql(['sql' => $sql, 'readOnly' => true]);
+    assertEq(200, $res['status'], "sql allowed status: {$sql}");
+    assertEq('readonly', $res['body']['sqlKind'], "sql allowed kind: {$sql}");
+    assertEq(true, in_array('SET LOCAL transaction_read_only = on', $admin->queries, true), 'transaction_read_only enforced');
+}
+
+echo "PASS: 4/4 pg-manager-php test groups passed\n";
+

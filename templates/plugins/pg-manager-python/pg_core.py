@@ -40,6 +40,155 @@ ALLOWED_COL_TYPES = frozenset(
 
 ALLOWED_PRIVILEGES = frozenset({"SELECT", "INSERT", "UPDATE", "DELETE", "USAGE", "CREATE", "ALL PRIVILEGES"})
 
+READONLY_SQL_KEYWORDS = frozenset({"SELECT", "WITH", "VALUES", "TABLE", "SHOW", "EXPLAIN"})
+DDL_SQL_KEYWORDS = frozenset({"CREATE", "ALTER", "DROP", "ANALYZE", "REINDEX", "COMMENT", "VACUUM", "CLUSTER"})
+MUTATING_CTE_RE = re.compile(
+    r"\b(INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|TRUNCATE|GRANT|REVOKE|COPY|CALL|DO|SET|RESET|LOCK|EXECUTE|PREPARE|DEALLOCATE|INTO)\b",
+    re.IGNORECASE,
+)
+INTO_RE = re.compile(r"\bINTO\b", re.IGNORECASE)
+LEADING_WORDS_RE = re.compile(r"^[A-Za-z_]+(?:\s+[A-Za-z_]+)?")
+DOLLAR_TAG_RE = re.compile(r"^\$([A-Za-z_][A-Za-z0-9_]*)?\$")
+
+
+def _is_ident_char(ch: str) -> bool:
+    return bool(ch) and (ch.isalnum() or ch in ("_", "$"))
+
+
+def strip_sql_comments_and_literals(raw_sql: str) -> str:
+    """Strip PostgreSQL comments (nested /* ... */ and --) and neutralize literals/quoted identifiers."""
+    if "\x00" in raw_sql:
+        raise PgPluginError(400, "INVALID_SQL", "sql must not contain null bytes")
+    length = len(raw_sql)
+    i = 0
+    out: list[str] = []
+
+    while i < length:
+        ch = raw_sql[i]
+        nxt = raw_sql[i + 1] if i + 1 < length else ""
+
+        if ch == "-" and nxt == "-":
+            i += 2
+            while i < length and raw_sql[i] != "\n":
+                i += 1
+            out.append("\n")
+            continue
+
+        if ch == "/" and nxt == "*":
+            i += 2
+            depth = 1
+            while i < length and depth > 0:
+                if raw_sql[i] == "/" and i + 1 < length and raw_sql[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif raw_sql[i] == "*" and i + 1 < length and raw_sql[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    i += 1
+            if depth != 0:
+                raise PgPluginError(400, "INVALID_SQL", "Unterminated SQL block comment")
+            out.append(" ")
+            continue
+
+        if ch == "'":
+            prev = raw_sql[i - 1] if i > 0 else ""
+            prev_prev = raw_sql[i - 2] if i > 1 else ""
+            is_escape = prev in ("E", "e") and not _is_ident_char(prev_prev)
+            i += 1
+            closed = False
+            while i < length:
+                if is_escape and raw_sql[i] == "\\" and i + 1 < length:
+                    i += 2
+                    continue
+                if raw_sql[i] == "'":
+                    if i + 1 < length and raw_sql[i + 1] == "'":
+                        i += 2
+                        continue
+                    i += 1
+                    closed = True
+                    break
+                i += 1
+            if not closed:
+                raise PgPluginError(400, "INVALID_SQL", "Unterminated SQL string literal")
+            out.append(" ' ' ")
+            continue
+
+        if ch == '"':
+            i += 1
+            closed = False
+            while i < length:
+                if raw_sql[i] == '"':
+                    if i + 1 < length and raw_sql[i + 1] == '"':
+                        i += 2
+                        continue
+                    i += 1
+                    closed = True
+                    break
+                i += 1
+            if not closed:
+                raise PgPluginError(400, "INVALID_SQL", "Unterminated SQL quoted identifier")
+            out.append(' "id" ')
+            continue
+
+        if ch == "$":
+            tag_match = DOLLAR_TAG_RE.match(raw_sql[i:])
+            if tag_match:
+                tag = tag_match.group(0)
+                close_idx = raw_sql.find(tag, i + len(tag))
+                if close_idx == -1:
+                    raise PgPluginError(400, "INVALID_SQL", "Unterminated SQL dollar-quoted literal")
+                i = close_idx + len(tag)
+                out.append(" ' ' ")
+                continue
+
+        out.append(ch)
+        i += 1
+
+    return "".join(out)
+
+
+def validate_sql_statement(raw_sql: Any, *, read_only: bool = False) -> dict[str, Any]:
+    sql = str(raw_sql or "").strip()
+    if not sql or len(sql) > 4000:
+        raise PgPluginError(400, "INVALID_SQL", "sql must be 1..4000 characters")
+    stripped = strip_sql_comments_and_literals(sql).strip()
+    if not stripped:
+        raise PgPluginError(400, "INVALID_SQL", "sql must contain an executable statement")
+    if stripped.endswith(";"):
+        stripped = stripped[:-1].strip()
+    if not stripped:
+        raise PgPluginError(400, "INVALID_SQL", "sql must contain an executable statement")
+    if ";" in stripped:
+        raise PgPluginError(400, "STACKED_QUERY_FORBIDDEN", "Multiple or stacked SQL statements are not allowed")
+
+    m = LEADING_WORDS_RE.match(stripped)
+    tokens = m.group(0).upper().split() if m else []
+    first = tokens[0] if tokens else ""
+    second = tokens[1] if len(tokens) > 1 else ""
+
+    if first in READONLY_SQL_KEYWORDS:
+        if first == "WITH" and MUTATING_CTE_RE.search(stripped):
+            raise PgPluginError(400, "WRITABLE_CTE_FORBIDDEN", "Writable or mutating WITH CTE statements are not allowed on /sql")
+        if first in ("SELECT", "VALUES") and INTO_RE.search(stripped):
+            raise PgPluginError(400, "WRITE_SQL_FORBIDDEN", "SELECT ... INTO is not allowed on /sql")
+        if first == "EXPLAIN" and MUTATING_CTE_RE.search(stripped):
+            raise PgPluginError(400, "WRITE_SQL_FORBIDDEN", "EXPLAIN wrapping a mutating or DDL statement is not allowed on /sql")
+        return {"sql": sql, "kind": "readonly", "readOnly": bool(read_only)}
+
+    if first in DDL_SQL_KEYWORDS:
+        if first == "ALTER" and second == "SYSTEM":
+            raise PgPluginError(400, "SQL_NOT_ALLOWED", "ALTER SYSTEM is not allowed via /sql")
+        if read_only:
+            raise PgPluginError(400, "READ_ONLY_SQL_VIOLATION", f'DDL statement "{first}" is not allowed in read-only mode')
+        return {"sql": sql, "kind": "ddl", "readOnly": False}
+
+    raise PgPluginError(
+        400,
+        "SQL_NOT_ALLOWED",
+        f'Statement "{first or "unknown"}" is not allowed on /sql (use dedicated parameterized routes for row DML, roles, and grants)',
+    )
+
 
 class PgPluginError(Exception):
     def __init__(self, status: int, code: str, message: str) -> None:
@@ -442,18 +591,27 @@ def handle_pg_request(req: dict[str, Any], pools: dict[str, Any]) -> dict[str, A
         if method == "POST" and req_path == "/sql":
             assert_role(role, "pg-admin")
             assert_confirm(confirm, "EXECUTE")
-            sql = str(body.get("sql") or "").strip()
-            if not sql or len(sql) > 4000:
-                raise PgPluginError(400, "INVALID_SQL", "sql must be 1..4000 characters")
+            read_only = body.get("readOnly") is True or str(body.get("mode") or "").lower() == "readonly"
+            validated = validate_sql_statement(body.get("sql"), read_only=read_only)
             params = body.get("params") if isinstance(body.get("params"), list) else []
 
             def _exec(tx: Any) -> Any:
                 tx.query("SET LOCAL statement_timeout = 2000", [])
-                return tx.query(sql, params)
+                if validated["readOnly"]:
+                    tx.query("SET LOCAL transaction_read_only = on", [])
+                return tx.query(validated["sql"], params)
 
             res = _run_in_tx(_get_pool(pools, "pg-admin"), _exec)
             rows = res["rows"]
-            return _resp(200, {"rowCount": res.get("rowCount", len(rows)), "rows": rows[:500], "truncated": len(rows) > 500})
+            return _resp(
+                200,
+                {
+                    "sqlKind": validated["kind"],
+                    "rowCount": res.get("rowCount", len(rows)),
+                    "rows": rows[:500],
+                    "truncated": len(rows) > 500,
+                },
+            )
 
         if method == "POST" and req_path == "/bench/seed":
             assert_role(role, "operator")

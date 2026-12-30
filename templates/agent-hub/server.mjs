@@ -3,7 +3,13 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AgentStateStore, StoreError, resolveStorageBackend } from './state-store.mjs';
+import {
+  AgentStateStore,
+  StoreError,
+  assertSafeWebhookTarget,
+  parseWebhookAllowedHosts,
+  resolveStorageBackend,
+} from './state-store.mjs';
 import {
   HybridVfsStore,
   VfsError,
@@ -38,10 +44,7 @@ function parseOrigins(raw) {
 }
 
 function parseWebhookHosts(raw) {
-  return String(raw || '')
-    .split(',')
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean);
+  return parseWebhookAllowedHosts(raw);
 }
 
 function sanitizeDownloadFilename(raw, fallback) {
@@ -127,22 +130,6 @@ function formatToolResult(data, isError = false) {
     structuredContent: data,
     isError,
   };
-}
-
-function validateWebhookTarget(target, allowedHosts) {
-  let parsed;
-  try {
-    parsed = new URL(target);
-  } catch {
-    throw new StoreError('INVALID_JOB_TARGET', 'Webhook target must be a valid http:// or https:// URL', 400);
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new StoreError('INVALID_JOB_TARGET', 'Webhook target protocol must be http: or https:', 400);
-  }
-  if (allowedHosts.length > 0 && !allowedHosts.includes(parsed.hostname.toLowerCase())) {
-    throw new StoreError('WEBHOOK_HOST_NOT_ALLOWED', `Webhook host "${parsed.hostname}" is not in WEBHOOK_ALLOWED_HOSTS`, 403);
-  }
-  return parsed.toString();
 }
 
 function formatPackRow(row) {
@@ -666,7 +653,16 @@ export function createAgentHubServer(options = {}) {
   ).trim();
   const webhookSecret = String(options.webhookSecret ?? env.WEBHOOK_SECRET ?? '').trim();
 
-  const stateStore = options.stateStore || new AgentStateStore({ dataDir, dbPath: options.dbPath, webhookSecret });
+  const dnsLookup = typeof options.dnsLookup === 'function' ? options.dnsLookup : null;
+  const stateStore =
+    options.stateStore ||
+    new AgentStateStore({
+      dataDir,
+      dbPath: options.dbPath,
+      webhookSecret,
+      webhookAllowedHosts,
+      dnsLookup,
+    });
   const ownsStateStore = !options.stateStore;
 
   const vfsStore =
@@ -949,7 +945,9 @@ export function createAgentHubServer(options = {}) {
         case 'scheduler_enqueue': {
           const ws = normalizeWorkspace(a.workspace);
           const kind = a.kind || 'webhook';
-          const target = kind === 'webhook' ? validateWebhookTarget(a.target, webhookAllowedHosts) : String(a.target || '');
+          const target = kind === 'webhook'
+            ? await assertSafeWebhookTarget(a.target, { allowedHosts: webhookAllowedHosts, dnsLookup })
+            : String(a.target || '');
           const job = stateStore.enqueueJob({
             workspace: ws,
             idempotencyKey: a.idempotencyKey || null,

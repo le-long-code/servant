@@ -92,6 +92,204 @@ final class PgManagerCore
         'SELECT', 'INSERT', 'UPDATE', 'DELETE', 'USAGE', 'CREATE', 'ALL PRIVILEGES',
     ];
 
+    private const array READONLY_SQL_KEYWORDS = [
+        'SELECT', 'WITH', 'VALUES', 'TABLE', 'SHOW', 'EXPLAIN',
+    ];
+
+    private const array DDL_SQL_KEYWORDS = [
+        'CREATE', 'ALTER', 'DROP', 'ANALYZE', 'REINDEX', 'COMMENT', 'VACUUM', 'CLUSTER',
+    ];
+
+    private const string MUTATING_CTE_RE = '/\b(INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|TRUNCATE|GRANT|REVOKE|COPY|CALL|DO|SET|RESET|LOCK|EXECUTE|PREPARE|DEALLOCATE|INTO)\b/i';
+    private const string INTO_RE = '/\bINTO\b/i';
+    private const string LEADING_WORDS_RE = '/^[A-Za-z_]+(?:\s+[A-Za-z_]+)?/';
+    private const string DOLLAR_TAG_RE = '/^\$([A-Za-z_][A-Za-z0-9_]*)?\$/';
+
+    private static function isSqlIdentChar(string $ch): bool
+    {
+        return $ch !== '' && preg_match('/^[A-Za-z0-9_$]$/', $ch) === 1;
+    }
+
+    public static function stripSqlCommentsAndLiterals(string $rawSql): string
+    {
+        if (str_contains($rawSql, "\0")) {
+            throw new PgPluginError(400, 'INVALID_SQL', 'sql must not contain null bytes');
+        }
+        $len = strlen($rawSql);
+        $i = 0;
+        $out = '';
+
+        while ($i < $len) {
+            $ch = $rawSql[$i];
+            $next = $i + 1 < $len ? $rawSql[$i + 1] : '';
+
+            // Line comment: -- ...\n
+            if ($ch === '-' && $next === '-') {
+                $i += 2;
+                while ($i < $len && $rawSql[$i] !== "\n") {
+                    $i++;
+                }
+                $out .= "\n";
+                continue;
+            }
+
+            // Block comment (supports PostgreSQL nested /* ... */)
+            if ($ch === '/' && $next === '*') {
+                $i += 2;
+                $depth = 1;
+                while ($i < $len && $depth > 0) {
+                    if ($rawSql[$i] === '/' && $i + 1 < $len && $rawSql[$i + 1] === '*') {
+                        $depth++;
+                        $i += 2;
+                    } elseif ($rawSql[$i] === '*' && $i + 1 < $len && $rawSql[$i + 1] === '/') {
+                        $depth--;
+                        $i += 2;
+                    } else {
+                        $i++;
+                    }
+                }
+                if ($depth !== 0) {
+                    throw new PgPluginError(400, 'INVALID_SQL', 'Unterminated SQL block comment');
+                }
+                $out .= ' ';
+                continue;
+            }
+
+            // Single-quoted string literal ('...' or E'...')
+            if ($ch === "'") {
+                $prev = $i > 0 ? $rawSql[$i - 1] : '';
+                $prevPrev = $i > 1 ? $rawSql[$i - 2] : '';
+                $isEscape = ($prev === 'E' || $prev === 'e') && !self::isSqlIdentChar($prevPrev);
+                $i++;
+                $closed = false;
+                while ($i < $len) {
+                    if ($isEscape && $rawSql[$i] === '\\' && $i + 1 < $len) {
+                        $i += 2;
+                        continue;
+                    }
+                    if ($rawSql[$i] === "'") {
+                        if ($i + 1 < $len && $rawSql[$i + 1] === "'") {
+                            $i += 2;
+                            continue;
+                        }
+                        $i++;
+                        $closed = true;
+                        break;
+                    }
+                    $i++;
+                }
+                if (!$closed) {
+                    throw new PgPluginError(400, 'INVALID_SQL', 'Unterminated SQL string literal');
+                }
+                $out .= " ' ' ";
+                continue;
+            }
+
+            // Double-quoted identifier ("...")
+            if ($ch === '"') {
+                $i++;
+                $closed = false;
+                while ($i < $len) {
+                    if ($rawSql[$i] === '"') {
+                        if ($i + 1 < $len && $rawSql[$i + 1] === '"') {
+                            $i += 2;
+                            continue;
+                        }
+                        $i++;
+                        $closed = true;
+                        break;
+                    }
+                    $i++;
+                }
+                if (!$closed) {
+                    throw new PgPluginError(400, 'INVALID_SQL', 'Unterminated SQL quoted identifier');
+                }
+                $out .= ' "id" ';
+                continue;
+            }
+
+            // Dollar-quoted string ($tag$...$tag$)
+            if ($ch === '$') {
+                if (preg_match(self::DOLLAR_TAG_RE, substr($rawSql, $i), $m) === 1) {
+                    $tag = $m[0];
+                    $closeIdx = strpos($rawSql, $tag, $i + strlen($tag));
+                    if ($closeIdx === false) {
+                        throw new PgPluginError(400, 'INVALID_SQL', 'Unterminated SQL dollar-quoted literal');
+                    }
+                    $i = $closeIdx + strlen($tag);
+                    $out .= " ' ' ";
+                    continue;
+                }
+            }
+
+            $out .= $ch;
+            $i++;
+        }
+
+        return $out;
+    }
+
+    /**
+     * @return array{sql: string, kind: string, readOnly: bool}
+     */
+    public static function validateSqlStatement(mixed $rawSql, bool $readOnly = false): array
+    {
+        $sql = trim((string) ($rawSql ?? ''));
+        if ($sql === '' || strlen($sql) > 4000) {
+            throw new PgPluginError(400, 'INVALID_SQL', 'sql must be 1..4000 characters');
+        }
+        $stripped = trim(self::stripSqlCommentsAndLiterals($sql));
+        if ($stripped === '') {
+            throw new PgPluginError(400, 'INVALID_SQL', 'sql must contain an executable statement');
+        }
+        if (str_ends_with($stripped, ';')) {
+            $stripped = trim(substr($stripped, 0, -1));
+        }
+        if ($stripped === '') {
+            throw new PgPluginError(400, 'INVALID_SQL', 'sql must contain an executable statement');
+        }
+        if (str_contains($stripped, ';')) {
+            throw new PgPluginError(400, 'STACKED_QUERY_FORBIDDEN', 'Multiple or stacked SQL statements are not allowed');
+        }
+
+        $tokens = [];
+        if (preg_match(self::LEADING_WORDS_RE, $stripped, $m) === 1) {
+            $tokens = preg_split('/\s+/', strtoupper(trim($m[0]))) ?: [];
+        }
+        $first = $tokens[0] ?? '';
+        $second = $tokens[1] ?? '';
+
+        if (in_array($first, self::READONLY_SQL_KEYWORDS, true)) {
+            if ($first === 'WITH' && preg_match(self::MUTATING_CTE_RE, $stripped) === 1) {
+                throw new PgPluginError(400, 'WRITABLE_CTE_FORBIDDEN', 'Writable or mutating WITH CTE statements are not allowed on /sql');
+            }
+            if (($first === 'SELECT' || $first === 'VALUES') && preg_match(self::INTO_RE, $stripped) === 1) {
+                throw new PgPluginError(400, 'WRITE_SQL_FORBIDDEN', 'SELECT ... INTO is not allowed on /sql');
+            }
+            if ($first === 'EXPLAIN' && preg_match(self::MUTATING_CTE_RE, $stripped) === 1) {
+                throw new PgPluginError(400, 'WRITE_SQL_FORBIDDEN', 'EXPLAIN wrapping a mutating or DDL statement is not allowed on /sql');
+            }
+            return ['sql' => $sql, 'kind' => 'readonly', 'readOnly' => $readOnly];
+        }
+
+        if (in_array($first, self::DDL_SQL_KEYWORDS, true)) {
+            if ($first === 'ALTER' && $second === 'SYSTEM') {
+                throw new PgPluginError(400, 'SQL_NOT_ALLOWED', 'ALTER SYSTEM is not allowed via /sql');
+            }
+            if ($readOnly) {
+                throw new PgPluginError(400, 'READ_ONLY_SQL_VIOLATION', "DDL statement \"{$first}\" is not allowed in read-only mode");
+            }
+            return ['sql' => $sql, 'kind' => 'ddl', 'readOnly' => false];
+        }
+
+        $shown = $first !== '' ? $first : 'unknown';
+        throw new PgPluginError(
+            400,
+            'SQL_NOT_ALLOWED',
+            "Statement \"{$shown}\" is not allowed on /sql (use dedicated parameterized routes for row DML, roles, and grants)"
+        );
+    }
+
     public static function assertIdent(mixed $raw, string $label = 'identifier'): string
     {
         $val = trim((string) ($raw ?? ''));
@@ -597,21 +795,23 @@ final class PgManagerCore
                 return self::jsonResp(200, ['deleted' => ((int) ($res['rowCount'] ?? 0)) > 0, 'id' => $m['id']]);
             }
 
-            // 9. Bounded SQL Escape Hatch (pg-admin only + confirm='EXECUTE')
+            // 9. Bounded SQL Escape Hatch (pg-admin only + confirm='EXECUTE' + lexical guard)
             if ($method === 'POST' && $reqPath === '/sql') {
                 self::assertRole($role, 'pg-admin');
                 self::assertConfirm($confirm, 'EXECUTE');
-                $sql = trim((string) ($body['sql'] ?? ''));
-                if ($sql === '' || strlen($sql) > 4000) {
-                    throw new PgPluginError(400, 'INVALID_SQL', 'sql must be 1..4000 characters');
-                }
+                $readOnly = ($body['readOnly'] ?? false) === true || strtolower((string) ($body['mode'] ?? '')) === 'readonly';
+                $validated = self::validateSqlStatement($body['sql'] ?? '', $readOnly);
                 $params = is_array($body['params'] ?? null) ? array_values($body['params']) : [];
-                $res = self::runInTx(self::getPool($pools, 'pg-admin'), static function (object $tx) use ($sql, $params): array {
+                $res = self::runInTx(self::getPool($pools, 'pg-admin'), static function (object $tx) use ($validated, $params): array {
                     $tx->query('SET LOCAL statement_timeout = 2000', []);
-                    return $tx->query($sql, $params);
+                    if ($validated['readOnly']) {
+                        $tx->query('SET LOCAL transaction_read_only = on', []);
+                    }
+                    return $tx->query($validated['sql'], $params);
                 });
                 $rows = is_array($res['rows'] ?? null) ? $res['rows'] : [];
                 return self::jsonResp(200, [
+                    'sqlKind' => $validated['kind'],
                     'rowCount' => (int) ($res['rowCount'] ?? count($rows)),
                     'rows' => array_slice($rows, 0, 500),
                     'truncated' => count($rows) > 500,

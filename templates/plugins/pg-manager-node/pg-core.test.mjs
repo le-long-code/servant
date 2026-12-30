@@ -201,3 +201,62 @@ test('Node MCP server enforces 3-tier PG_ADMIN_TOKEN and requiresConfirm guards'
   assert.equal(ok.body.result.isError, false);
   assert.equal(ok.body.result.structuredContent.body.dropped, true);
 });
+
+test('/sql guard blocks comment obfuscation, writable CTEs, stacked queries, SELECT INTO, and enforces readOnly/DDL', async () => {
+  const { pools, calls } = makeMockPools();
+  const runSql = (body) =>
+    handlePgRequest(
+      { method: 'POST', path: '/sql', headers: { 'x-servant-mcp-role': 'pg-admin', 'x-servant-confirm': 'EXECUTE' }, body },
+      pools
+    );
+
+  // Blocked payloads
+  const blockedCases = [
+    ['SELECT 1; DROP TABLE users', 'STACKED_QUERY_FORBIDDEN'],
+    ['SELECT 1; ;', 'STACKED_QUERY_FORBIDDEN'],
+    ['/* lead */ CREATE TABLE t (id int); DROP TABLE u', 'STACKED_QUERY_FORBIDDEN'],
+    ["SELECT E'it\\'s'; DROP TABLE users", 'STACKED_QUERY_FORBIDDEN'],
+    ['SELECT $$ok$$; DROP TABLE users', 'STACKED_QUERY_FORBIDDEN'],
+    ['WITH d AS (DELETE FROM items RETURNING *) SELECT * FROM d', 'WRITABLE_CTE_FORBIDDEN'],
+    ['/* sneaky */ WITH u AS (UPDATE items SET x = 1 RETURNING *) SELECT * FROM u', 'WRITABLE_CTE_FORBIDDEN'],
+    ['-- line comment\n/* /* nested */ */\nWITH i AS (INSERT INTO items VALUES (1) RETURNING *) SELECT * FROM i', 'WRITABLE_CTE_FORBIDDEN'],
+    ['/* comment */ SELECT * FROM items INTO backup_items', 'WRITE_SQL_FORBIDDEN'],
+    ['EXPLAIN ANALYZE DELETE FROM items', 'WRITE_SQL_FORBIDDEN'],
+    ['/* bypass */ SET statement_timeout = 0', 'SQL_NOT_ALLOWED'],
+    ['-- bypass\nALTER SYSTEM SET shared_buffers = \'1GB\'', 'SQL_NOT_ALLOWED'],
+    ['DELETE FROM items WHERE id = 1', 'SQL_NOT_ALLOWED'],
+    ['/* only a comment */', 'INVALID_SQL'],
+    ['/* unterminated comment SELECT 1', 'INVALID_SQL'],
+    ['SELECT 1\0', 'INVALID_SQL'],
+  ];
+  for (const [sql, expectedCode] of blockedCases) {
+    const res = await runSql({ sql });
+    assert.equal(res.status, 400, `expected 400 for: ${sql}`);
+    assert.equal(res.body.code, expectedCode, `expected ${expectedCode} for: ${sql}, got ${res.body.code}`);
+  }
+
+  // DDL rejected in readOnly mode
+  const roDdl = await runSql({ sql: '/* ok */ CREATE TABLE temp_items (id int)', readOnly: true });
+  assert.equal(roDdl.status, 400);
+  assert.equal(roDdl.body.code, 'READ_ONLY_SQL_VIOLATION');
+
+  // DDL allowed in admin mode (non-readOnly)
+  const okDdl = await runSql({ sql: '/* migration */ CREATE INDEX idx_items ON public.items (id);' });
+  assert.equal(okDdl.status, 200);
+  assert.equal(okDdl.body.sqlKind, 'ddl');
+
+  // Allowed read-only queries with leading/nested comments, trailing ;, literals containing ; or DML keywords
+  const okQueries = [
+    "/* lead */ /* /* nested */ */ SELECT 'DELETE; DROP TABLE x' AS \"insert\", created_at FROM items; -- trailing",
+    '-- header\nWITH RECURSIVE t AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM t WHERE n < 3) SELECT * FROM t',
+    'EXPLAIN SELECT id FROM items WHERE id = $1',
+  ];
+  for (const sql of okQueries) {
+    calls.length = 0;
+    const res = await runSql({ sql, readOnly: true });
+    assert.equal(res.status, 200, `expected 200 for: ${sql}, got ${JSON.stringify(res.body)}`);
+    assert.equal(res.body.sqlKind, 'readonly');
+    assert.ok(calls.some((c) => c.sql === 'SET LOCAL transaction_read_only = on'));
+  }
+});
+

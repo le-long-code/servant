@@ -122,6 +122,62 @@ class PgManagerPythonTests(unittest.TestCase):
         self.assertFalse(ok["result"]["isError"])
         self.assertTrue(ok["result"]["structuredContent"]["body"]["dropped"])
 
+    def test_sql_guard_blocks_bypass_vectors_and_enforces_readonly_ddl(self) -> None:
+        def run_sql(body: dict) -> dict:
+            return handle_pg_request(
+                {
+                    "method": "POST",
+                    "path": "/sql",
+                    "headers": {"x-servant-mcp-role": "pg-admin", "x-servant-confirm": "EXECUTE"},
+                    "body": body,
+                },
+                self.pools,
+            )
+
+        blocked_cases = [
+            ("SELECT 1; DROP TABLE users", "STACKED_QUERY_FORBIDDEN"),
+            ("SELECT 1; ;", "STACKED_QUERY_FORBIDDEN"),
+            ("/* lead */ CREATE TABLE t (id int); DROP TABLE u", "STACKED_QUERY_FORBIDDEN"),
+            ("SELECT E'it\\'s'; DROP TABLE users", "STACKED_QUERY_FORBIDDEN"),
+            ("SELECT $$ok$$; DROP TABLE users", "STACKED_QUERY_FORBIDDEN"),
+            ("WITH d AS (DELETE FROM items RETURNING *) SELECT * FROM d", "WRITABLE_CTE_FORBIDDEN"),
+            ("/* sneaky */ WITH u AS (UPDATE items SET x = 1 RETURNING *) SELECT * FROM u", "WRITABLE_CTE_FORBIDDEN"),
+            ("-- line comment\n/* /* nested */ */\nWITH i AS (INSERT INTO items VALUES (1) RETURNING *) SELECT * FROM i", "WRITABLE_CTE_FORBIDDEN"),
+            ("/* comment */ SELECT * FROM items INTO backup_items", "WRITE_SQL_FORBIDDEN"),
+            ("EXPLAIN ANALYZE DELETE FROM items", "WRITE_SQL_FORBIDDEN"),
+            ("/* bypass */ SET statement_timeout = 0", "SQL_NOT_ALLOWED"),
+            ("-- bypass\nALTER SYSTEM SET shared_buffers = '1GB'", "SQL_NOT_ALLOWED"),
+            ("DELETE FROM items WHERE id = 1", "SQL_NOT_ALLOWED"),
+            ("/* only a comment */", "INVALID_SQL"),
+            ("/* unterminated comment SELECT 1", "INVALID_SQL"),
+            ("SELECT 1\x00", "INVALID_SQL"),
+        ]
+        for sql, expected_code in blocked_cases:
+            res = run_sql({"sql": sql})
+            self.assertEqual(res["status"], 400, f"expected 400 for: {sql}")
+            self.assertEqual(res["body"]["code"], expected_code, f"expected {expected_code} for: {sql}, got {res['body']['code']}")
+
+        ro_ddl = run_sql({"sql": "/* ok */ CREATE TABLE temp_items (id int)", "readOnly": True})
+        self.assertEqual(ro_ddl["status"], 400)
+        self.assertEqual(ro_ddl["body"]["code"], "READ_ONLY_SQL_VIOLATION")
+
+        ok_ddl = run_sql({"sql": "/* migration */ CREATE INDEX idx_items ON public.items (id);"})
+        self.assertEqual(ok_ddl["status"], 200)
+        self.assertEqual(ok_ddl["body"]["sqlKind"], "ddl")
+
+        ok_queries = [
+            "/* lead */ /* /* nested */ */ SELECT 'DELETE; DROP TABLE x' AS \"insert\", created_at FROM items; -- trailing",
+            "-- header\nWITH RECURSIVE t AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM t WHERE n < 3) SELECT * FROM t",
+            "EXPLAIN SELECT id FROM items WHERE id = %s",
+        ]
+        for sql in ok_queries:
+            self.calls.clear()
+            res = run_sql({"sql": sql, "readOnly": True})
+            self.assertEqual(res["status"], 200, f"expected 200 for: {sql}, got {res['body']}")
+            self.assertEqual(res["body"]["sqlKind"], "readonly")
+            self.assertTrue(any(c["sql"] == "SET LOCAL transaction_read_only = on" for c in self.calls))
+
 
 if __name__ == "__main__":
     unittest.main()
+

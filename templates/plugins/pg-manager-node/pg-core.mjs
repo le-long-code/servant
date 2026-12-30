@@ -41,6 +41,193 @@ const ALLOWED_PRIVILEGES = new Set([
 ]);
 
 const DSN_RE = /postgres(ql)?:\/\/[^\s'"]+/gi;
+const READONLY_SQL_KEYWORDS = new Set(['SELECT', 'WITH', 'VALUES', 'TABLE', 'SHOW', 'EXPLAIN']);
+const DDL_SQL_KEYWORDS = new Set(['CREATE', 'ALTER', 'DROP', 'ANALYZE', 'REINDEX', 'COMMENT', 'VACUUM', 'CLUSTER']);
+const MUTATING_CTE_RE = /\b(INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|TRUNCATE|GRANT|REVOKE|COPY|CALL|DO|SET|RESET|LOCK|EXECUTE|PREPARE|DEALLOCATE|INTO)\b/i;
+const DOLLAR_TAG_RE = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/;
+
+function isIdentChar(ch) {
+  return Boolean(ch) && /[A-Za-z0-9_$]/.test(ch);
+}
+
+/**
+ * Strip PostgreSQL comments (nested /* ... *\/ and -- ...\n) and neutralize string
+ * literals ('...', E'...', $tag$...$tag$) and double-quoted identifiers ("...").
+ * Throws PgPluginError on null bytes or unterminated comments/literals.
+ */
+export function stripSqlCommentsAndLiterals(rawSql) {
+  if (rawSql.includes('\0')) {
+    throw new PgPluginError(400, 'INVALID_SQL', 'sql must not contain null bytes');
+  }
+  const len = rawSql.length;
+  let i = 0;
+  let out = '';
+
+  while (i < len) {
+    const ch = rawSql[i];
+    const next = i + 1 < len ? rawSql[i + 1] : '';
+
+    // Line comment: -- ...\n
+    if (ch === '-' && next === '-') {
+      i += 2;
+      while (i < len && rawSql[i] !== '\n') {
+        i += 1;
+      }
+      out += '\n';
+      continue;
+    }
+
+    // Block comment (supports PostgreSQL nested /* ... */)
+    if (ch === '/' && next === '*') {
+      i += 2;
+      let depth = 1;
+      while (i < len && depth > 0) {
+        if (rawSql[i] === '/' && i + 1 < len && rawSql[i + 1] === '*') {
+          depth += 1;
+          i += 2;
+        } else if (rawSql[i] === '*' && i + 1 < len && rawSql[i + 1] === '/') {
+          depth -= 1;
+          i += 2;
+        } else {
+          i += 1;
+        }
+      }
+      if (depth !== 0) {
+        throw new PgPluginError(400, 'INVALID_SQL', 'Unterminated SQL block comment');
+      }
+      out += ' ';
+      continue;
+    }
+
+    // Single-quoted string literal ('...' or E'...')
+    if (ch === "'") {
+      const prev = i > 0 ? rawSql[i - 1] : '';
+      const prevPrev = i > 1 ? rawSql[i - 2] : '';
+      const isEscapeString = (prev === 'E' || prev === 'e') && !isIdentChar(prevPrev);
+      i += 1;
+      let closed = false;
+      while (i < len) {
+        if (isEscapeString && rawSql[i] === '\\' && i + 1 < len) {
+          i += 2;
+          continue;
+        }
+        if (rawSql[i] === "'") {
+          if (i + 1 < len && rawSql[i + 1] === "'") {
+            i += 2;
+            continue;
+          }
+          i += 1;
+          closed = true;
+          break;
+        }
+        i += 1;
+      }
+      if (!closed) {
+        throw new PgPluginError(400, 'INVALID_SQL', 'Unterminated SQL string literal');
+      }
+      out += " ' ' ";
+      continue;
+    }
+
+    // Double-quoted identifier ("...")
+    if (ch === '"') {
+      i += 1;
+      let closed = false;
+      while (i < len) {
+        if (rawSql[i] === '"') {
+          if (i + 1 < len && rawSql[i + 1] === '"') {
+            i += 2;
+            continue;
+          }
+          i += 1;
+          closed = true;
+          break;
+        }
+        i += 1;
+      }
+      if (!closed) {
+        throw new PgPluginError(400, 'INVALID_SQL', 'Unterminated SQL quoted identifier');
+      }
+      out += ' "id" ';
+      continue;
+    }
+
+    // Dollar-quoted string ($tag$...$tag$)
+    if (ch === '$') {
+      const tagMatch = DOLLAR_TAG_RE.exec(rawSql.slice(i));
+      if (tagMatch) {
+        const tag = tagMatch[0];
+        const closeIdx = rawSql.indexOf(tag, i + tag.length);
+        if (closeIdx === -1) {
+          throw new PgPluginError(400, 'INVALID_SQL', 'Unterminated SQL dollar-quoted literal');
+        }
+        i = closeIdx + tag.length;
+        out += " ' ' ";
+        continue;
+      }
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return out;
+}
+
+export function validateSqlStatement(rawSql, { readOnly = false } = {}) {
+  const sql = String(rawSql ?? '').trim();
+  if (!sql || sql.length > 4000) {
+    throw new PgPluginError(400, 'INVALID_SQL', 'sql must be 1..4000 characters');
+  }
+  let stripped = stripSqlCommentsAndLiterals(sql).trim();
+  if (!stripped) {
+    throw new PgPluginError(400, 'INVALID_SQL', 'sql must contain an executable statement');
+  }
+  // Allow at most one trailing semicolon; reject any other semicolon (stacked queries).
+  if (stripped.endsWith(';')) {
+    stripped = stripped.slice(0, -1).trim();
+  }
+  if (!stripped) {
+    throw new PgPluginError(400, 'INVALID_SQL', 'sql must contain an executable statement');
+  }
+  if (stripped.includes(';')) {
+    throw new PgPluginError(400, 'STACKED_QUERY_FORBIDDEN', 'Multiple or stacked SQL statements are not allowed');
+  }
+
+  const words = stripped.match(/^[A-Za-z_]+(?:\s+[A-Za-z_]+)?/);
+  const tokens = (words ? words[0] : '').toUpperCase().split(/\s+/).filter(Boolean);
+  const first = tokens[0] || '';
+  const second = tokens[1] || '';
+
+  if (READONLY_SQL_KEYWORDS.has(first)) {
+    if (first === 'WITH' && MUTATING_CTE_RE.test(stripped)) {
+      throw new PgPluginError(400, 'WRITABLE_CTE_FORBIDDEN', 'Writable or mutating WITH CTE statements are not allowed on /sql');
+    }
+    if ((first === 'SELECT' || first === 'VALUES') && /\bINTO\b/i.test(stripped)) {
+      throw new PgPluginError(400, 'WRITE_SQL_FORBIDDEN', 'SELECT ... INTO is not allowed on /sql');
+    }
+    if (first === 'EXPLAIN' && MUTATING_CTE_RE.test(stripped)) {
+      throw new PgPluginError(400, 'WRITE_SQL_FORBIDDEN', 'EXPLAIN wrapping a mutating or DDL statement is not allowed on /sql');
+    }
+    return { sql, kind: 'readonly', readOnly: Boolean(readOnly) };
+  }
+
+  if (DDL_SQL_KEYWORDS.has(first)) {
+    if (first === 'ALTER' && second === 'SYSTEM') {
+      throw new PgPluginError(400, 'SQL_NOT_ALLOWED', 'ALTER SYSTEM is not allowed via /sql');
+    }
+    if (readOnly) {
+      throw new PgPluginError(400, 'READ_ONLY_SQL_VIOLATION', `DDL statement "${first}" is not allowed in read-only mode`);
+    }
+    return { sql, kind: 'ddl', readOnly: false };
+  }
+
+  throw new PgPluginError(
+    400,
+    'SQL_NOT_ALLOWED',
+    `Statement "${first || 'unknown'}" is not allowed on /sql (use dedicated parameterized routes for row DML, roles, and grants)`
+  );
+}
 
 export class PgPluginError extends Error {
   constructor(status, code, message) {
@@ -501,20 +688,22 @@ export async function handlePgRequest(req, pools) {
       return jsonResp(200, { deleted: res.rowCount > 0, id: m.id });
     }
 
-    // 9. Bounded SQL Escape Hatch (pg-admin only + confirm='EXECUTE')
+    // 9. Bounded SQL Escape Hatch (pg-admin only + confirm='EXECUTE' + lexical guard)
     if (method === 'POST' && reqPath === '/sql') {
       assertRole(role, 'pg-admin');
       assertConfirm(confirm, 'EXECUTE');
-      const sql = String(body.sql || '').trim();
-      if (!sql || sql.length > 4000) {
-        throw new PgPluginError(400, 'INVALID_SQL', 'sql must be 1..4000 characters');
-      }
+      const readOnly = body.readOnly === true || String(body.mode || '').toLowerCase() === 'readonly';
+      const validated = validateSqlStatement(body.sql, { readOnly });
       const params = Array.isArray(body.params) ? body.params : [];
       const res = await runInTx(getPool(pools, 'pg-admin'), async (tx) => {
         await tx.query('SET LOCAL statement_timeout = 2000', []);
-        return tx.query(sql, params);
+        if (validated.readOnly) {
+          await tx.query('SET LOCAL transaction_read_only = on', []);
+        }
+        return tx.query(validated.sql, params);
       });
       return jsonResp(200, {
+        sqlKind: validated.kind,
         rowCount: res.rowCount ?? res.rows.length,
         rows: res.rows.slice(0, 500),
         truncated: res.rows.length > 500,

@@ -45,7 +45,217 @@ var (
 		"SELECT": true, "INSERT": true, "UPDATE": true, "DELETE": true,
 		"USAGE": true, "CREATE": true, "ALL PRIVILEGES": true,
 	}
+
+	pgReadOnlySQLKeywords = map[string]bool{
+		"SELECT": true, "WITH": true, "VALUES": true, "TABLE": true, "SHOW": true, "EXPLAIN": true,
+	}
+	pgDDLSQLKeywords = map[string]bool{
+		"CREATE": true, "ALTER": true, "DROP": true, "ANALYZE": true,
+		"REINDEX": true, "COMMENT": true, "VACUUM": true, "CLUSTER": true,
+	}
+	pgMutatingCTERe  = regexp.MustCompile(`(?i)\b(INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|TRUNCATE|GRANT|REVOKE|COPY|CALL|DO|SET|RESET|LOCK|EXECUTE|PREPARE|DEALLOCATE|INTO)\b`)
+	pgIntoRe         = regexp.MustCompile(`(?i)\bINTO\b`)
+	pgLeadingWordsRe = regexp.MustCompile(`^[A-Za-z_]+(?:\s+[A-Za-z_]+)?`)
+	pgDollarTagRe    = regexp.MustCompile(`^\$([A-Za-z_][A-Za-z0-9_]*)?\$`)
 )
+
+func isSQLIdentChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '$'
+}
+
+func stripSQLCommentsAndLiterals(rawSQL string) (string, error) {
+	if strings.ContainsRune(rawSQL, '\x00') {
+		return "", newPgErr(400, "INVALID_SQL", "sql must not contain null bytes")
+	}
+	n := len(rawSQL)
+	var out strings.Builder
+	out.Grow(n)
+
+	for i := 0; i < n; {
+		ch := rawSQL[i]
+		var next byte
+		if i+1 < n {
+			next = rawSQL[i+1]
+		}
+
+		// Line comment: -- ...\n
+		if ch == '-' && next == '-' {
+			i += 2
+			for i < n && rawSQL[i] != '\n' {
+				i++
+			}
+			out.WriteByte('\n')
+			continue
+		}
+
+		// Block comment (supports PostgreSQL nested /* ... */)
+		if ch == '/' && next == '*' {
+			i += 2
+			depth := 1
+			for i < n && depth > 0 {
+				if rawSQL[i] == '/' && i+1 < n && rawSQL[i+1] == '*' {
+					depth++
+					i += 2
+				} else if rawSQL[i] == '*' && i+1 < n && rawSQL[i+1] == '/' {
+					depth--
+					i += 2
+				} else {
+					i++
+				}
+			}
+			if depth != 0 {
+				return "", newPgErr(400, "INVALID_SQL", "Unterminated SQL block comment")
+			}
+			out.WriteByte(' ')
+			continue
+		}
+
+		// Single-quoted string literal ('...' or E'...')
+		if ch == '\'' {
+			var prev, prevPrev byte
+			if i > 0 {
+				prev = rawSQL[i-1]
+			}
+			if i > 1 {
+				prevPrev = rawSQL[i-2]
+			}
+			isEscape := (prev == 'E' || prev == 'e') && !isSQLIdentChar(prevPrev)
+			i++
+			closed := false
+			for i < n {
+				if isEscape && rawSQL[i] == '\\' && i+1 < n {
+					i += 2
+					continue
+				}
+				if rawSQL[i] == '\'' {
+					if i+1 < n && rawSQL[i+1] == '\'' {
+						i += 2
+						continue
+					}
+					i++
+					closed = true
+					break
+				}
+				i++
+			}
+			if !closed {
+				return "", newPgErr(400, "INVALID_SQL", "Unterminated SQL string literal")
+			}
+			out.WriteString(" ' ' ")
+			continue
+		}
+
+		// Double-quoted identifier ("...")
+		if ch == '"' {
+			i++
+			closed := false
+			for i < n {
+				if rawSQL[i] == '"' {
+					if i+1 < n && rawSQL[i+1] == '"' {
+						i += 2
+						continue
+					}
+					i++
+					closed = true
+					break
+				}
+				i++
+			}
+			if !closed {
+				return "", newPgErr(400, "INVALID_SQL", "Unterminated SQL quoted identifier")
+			}
+			out.WriteString(` "id" `)
+			continue
+		}
+
+		// Dollar-quoted string ($tag$...$tag$)
+		if ch == '$' {
+			if tag := pgDollarTagRe.FindString(rawSQL[i:]); tag != "" {
+				closeRel := strings.Index(rawSQL[i+len(tag):], tag)
+				if closeRel == -1 {
+					return "", newPgErr(400, "INVALID_SQL", "Unterminated SQL dollar-quoted literal")
+				}
+				i += len(tag) + closeRel + len(tag)
+				out.WriteString(" ' ' ")
+				continue
+			}
+		}
+
+		out.WriteByte(ch)
+		i++
+	}
+
+	return out.String(), nil
+}
+
+type validatedSQL struct {
+	SQL      string
+	Kind     string
+	ReadOnly bool
+}
+
+func validateSQLStatement(rawSQL string, readOnly bool) (validatedSQL, error) {
+	sqlText := strings.TrimSpace(rawSQL)
+	if sqlText == "" || len(sqlText) > 4000 {
+		return validatedSQL{}, newPgErr(400, "INVALID_SQL", "sql must be 1..4000 characters")
+	}
+	stripped, err := stripSQLCommentsAndLiterals(sqlText)
+	if err != nil {
+		return validatedSQL{}, err
+	}
+	stripped = strings.TrimSpace(stripped)
+	if stripped == "" {
+		return validatedSQL{}, newPgErr(400, "INVALID_SQL", "sql must contain an executable statement")
+	}
+	if strings.HasSuffix(stripped, ";") {
+		stripped = strings.TrimSpace(strings.TrimSuffix(stripped, ";"))
+	}
+	if stripped == "" {
+		return validatedSQL{}, newPgErr(400, "INVALID_SQL", "sql must contain an executable statement")
+	}
+	if strings.Contains(stripped, ";") {
+		return validatedSQL{}, newPgErr(400, "STACKED_QUERY_FORBIDDEN", "Multiple or stacked SQL statements are not allowed")
+	}
+
+	match := pgLeadingWordsRe.FindString(stripped)
+	tokens := strings.Fields(strings.ToUpper(match))
+	first := ""
+	second := ""
+	if len(tokens) > 0 {
+		first = tokens[0]
+	}
+	if len(tokens) > 1 {
+		second = tokens[1]
+	}
+
+	if pgReadOnlySQLKeywords[first] {
+		if first == "WITH" && pgMutatingCTERe.MatchString(stripped) {
+			return validatedSQL{}, newPgErr(400, "WRITABLE_CTE_FORBIDDEN", "Writable or mutating WITH CTE statements are not allowed on /sql")
+		}
+		if (first == "SELECT" || first == "VALUES") && pgIntoRe.MatchString(stripped) {
+			return validatedSQL{}, newPgErr(400, "WRITE_SQL_FORBIDDEN", "SELECT ... INTO is not allowed on /sql")
+		}
+		if first == "EXPLAIN" && pgMutatingCTERe.MatchString(stripped) {
+			return validatedSQL{}, newPgErr(400, "WRITE_SQL_FORBIDDEN", "EXPLAIN wrapping a mutating or DDL statement is not allowed on /sql")
+		}
+		return validatedSQL{SQL: sqlText, Kind: "readonly", ReadOnly: readOnly}, nil
+	}
+
+	if pgDDLSQLKeywords[first] {
+		if first == "ALTER" && second == "SYSTEM" {
+			return validatedSQL{}, newPgErr(400, "SQL_NOT_ALLOWED", "ALTER SYSTEM is not allowed via /sql")
+		}
+		if readOnly {
+			return validatedSQL{}, newPgErr(400, "READ_ONLY_SQL_VIOLATION", fmt.Sprintf(`DDL statement "%s" is not allowed in read-only mode`, first))
+		}
+		return validatedSQL{SQL: sqlText, Kind: "ddl", ReadOnly: false}, nil
+	}
+
+	if first == "" {
+		first = "unknown"
+	}
+	return validatedSQL{}, newPgErr(400, "SQL_NOT_ALLOWED", fmt.Sprintf(`Statement "%s" is not allowed on /sql (use dedicated parameterized routes for row DML, roles, and grants)`, first))
+}
 
 // DBQueryResult mirrors the JSON result returned by the host `servant_db` bridge.
 type DBQueryResult struct {
@@ -892,7 +1102,7 @@ func HandlePgRequest(ctx context.Context, req PluginRequest, db DBClient) Plugin
 		return pgJSONResp(200, map[string]any{"deleted": res.RowCount > 0, "id": m["id"]})
 	}
 
-	// 9. Bounded SQL Escape Hatch (pg-admin only + confirm="EXECUTE")
+	// 9. Bounded SQL Escape Hatch (pg-admin only + confirm="EXECUTE" + lexical guard)
 	if method == "POST" && reqPath == "/sql" {
 		if err := assertRole(role, "pg-admin"); err != nil {
 			return pgErrResp(err)
@@ -900,9 +1110,13 @@ func HandlePgRequest(ctx context.Context, req PluginRequest, db DBClient) Plugin
 		if err := assertConfirm(confirm, "EXECUTE"); err != nil {
 			return pgErrResp(err)
 		}
-		sqlText := strings.TrimSpace(pgStr(req.Body, "sql"))
-		if sqlText == "" || len(sqlText) > 4000 {
-			return pgErrResp(newPgErr(400, "INVALID_SQL", "sql must be 1..4000 characters"))
+		readOnlyFlag, _ := req.Body["readOnly"].(bool)
+		if !readOnlyFlag && strings.EqualFold(strings.TrimSpace(pgStr(req.Body, "mode")), "readonly") {
+			readOnlyFlag = true
+		}
+		validated, vErr := validateSQLStatement(pgStr(req.Body, "sql"), readOnlyFlag)
+		if vErr != nil {
+			return pgErrResp(vErr)
 		}
 		params, _ := req.Body["params"].([]any)
 		var outRes DBQueryResult
@@ -910,8 +1124,13 @@ func HandlePgRequest(ctx context.Context, req PluginRequest, db DBClient) Plugin
 			if _, err := q("SET LOCAL statement_timeout = 2000", nil); err != nil {
 				return err
 			}
+			if validated.ReadOnly {
+				if _, err := q("SET LOCAL transaction_read_only = on", nil); err != nil {
+					return err
+				}
+			}
 			var qErr error
-			outRes, qErr = q(sqlText, params)
+			outRes, qErr = q(validated.SQL, params)
 			return qErr
 		})
 		if err != nil {
@@ -922,7 +1141,7 @@ func HandlePgRequest(ctx context.Context, req PluginRequest, db DBClient) Plugin
 		if truncated {
 			rows = rows[:500]
 		}
-		return pgJSONResp(200, map[string]any{"rowCount": outRes.RowCount, "rows": rows, "truncated": truncated})
+		return pgJSONResp(200, map[string]any{"sqlKind": validated.Kind, "rowCount": outRes.RowCount, "rows": rows, "truncated": truncated})
 	}
 
 	// 10. Standardized Cross-Language Benchmark Routes
