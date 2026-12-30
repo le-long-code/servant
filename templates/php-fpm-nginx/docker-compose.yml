@@ -15,13 +15,20 @@ services:
         limits:
           memory: 96M
           cpus: "0.50"
+    healthcheck:
+      test: ["CMD", "php-fpm", "-t"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
 
   servant-php-fpm-nginx:
     build:
       context: .
       dockerfile: Dockerfile.nginx
     depends_on:
-      - php-fpm
+      php-fpm:
+        condition: service_healthy
     volumes:
       - servant_data:/app/data:ro
     expose:

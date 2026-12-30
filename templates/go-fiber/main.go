@@ -78,7 +78,7 @@ func NewFiberApp(pm *PluginManager) *fiber.App {
 			c.Set(hk, hv)
 		}
 		if resp.Body == nil {
-			return c.SendStatus(resp.Status)
+			return c.Status(resp.Status).Send(nil)
 		}
 		data, err := json.Marshal(resp.Body)
 		if err != nil {
@@ -223,7 +223,7 @@ func NewFiberApp(pm *PluginManager) *fiber.App {
 		}
 
 		if res.Body == nil {
-			return c.SendStatus(res.Status)
+			return c.Status(res.Status).Send(nil)
 		}
 		if strBody, ok := res.Body.(string); ok {
 			if !hasContentType {
