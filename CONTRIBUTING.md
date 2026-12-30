@@ -37,4 +37,13 @@ MODE=docker ./scripts/test-mcp.sh node
 
 ## Automated CI (GitHub Actions)
 
-Pull requests automatically run `.github/workflows/ci.yml` (Studio, `agent-hub`, and all 4 `pg-manager` suites) and path-filtered `.github/workflows/servers-smoke.yml` (parallel Docker smoke matrix for affected variants). Full-stack Compose verification runs on `main` and nightly via `stack-smoke.yml`. See [`docs/GITHUB_ACTIONS_TESTING_PLAN.md`](./docs/GITHUB_ACTIONS_TESTING_PLAN.md) for full details.
+Pull requests automatically run `.github/workflows/ci.yml` (Studio, `agent-hub`, and all 4 `pg-manager` suites) and `.github/workflows/servers-smoke.yml` (using internal path filters so `Servers Smoke Summary` always reports while only affected Docker builds run). Full-stack Compose verification runs on `main` and nightly via `stack-smoke.yml`. See [`docs/GITHUB_ACTIONS_TESTING_PLAN.md`](./docs/GITHUB_ACTIONS_TESTING_PLAN.md) for full details.
+
+## Managing GitHub PRs with Google AI Studio
+
+Because AI Studio pushes workspace snapshots to GitHub, follow these rules to prevent drift or accidental overwrites:
+
+1. **Sync immediately after merging on GitHub.** Batch-merge approved PRs (e.g., weekly) using **Squash and merge** with **Automatically delete head branches**, then pull/sync `main` into AI Studio before making your next AI Studio edit.
+2. **Avoid editing the same files on both sides at once.** Finish and merge any short-lived GitHub PR branch before prompting AI Studio on those files.
+3. **Keep root `/` majors in AI Studio.** `.github/dependabot.yml` groups `minor`/`patch` updates, caps open PRs, and ignores major bumps on root `/` (`next`, `react`, Studio tooling) so framework majors are upgraded intentionally inside AI Studio. Template lockfiles under `/templates/node` and `/templates/node-fastify` are verified directly by `servers-smoke.yml`.
+4. **Verify post-merge smoke runs for infra PRs.** Changes to `scripts/Dockerfile.smoke-runner`, `docker-compose.all.coolify.yml`, `docker-compose.postgres.yml`, or `templates/php-fpm-nginx/**` are validated end-to-end by `stack-smoke.yml` after merging to `main` (not on `pull_request`).

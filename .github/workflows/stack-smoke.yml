@@ -8,6 +8,7 @@ on:
       - "docker-compose.postgres.yml"
       - "scripts/**"
       - "templates/agent-hub/**"
+      - "templates/php-fpm-nginx/**"
       - ".github/workflows/stack-smoke.yml"
   schedule:
     - cron: "17 3 * * *"
@@ -60,6 +61,7 @@ jobs:
           SKIP_UNCONFIGURED: "1"
         run: |
           docker compose -f docker-compose.all.coolify.yml up -d --wait
+          docker compose -f docker-compose.all.coolify.yml up -d --force-recreate --no-deps --wait servant-php-fpm-nginx
           docker compose -f docker-compose.all.coolify.yml --profile test run --rm \
             -e SKIP_UNCONFIGURED=1 \
             -e ONLY_UNCONFIGURED=0 \

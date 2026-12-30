@@ -65,6 +65,11 @@ curl -fsS -X POST \
    * Variable `SERVANT_SITE_URL` — base URL of the published app that serves `/api/history/ingest` directly without a login redirect (for example `https://servant.ai.studio` if API routes accept direct Bearer requests, otherwise the public Cloud Run/Coolify URL).
 3. **Behavior:** When both are set, the workflow sends `POST ${SERVANT_SITE_URL}/api/history/ingest` with `Authorization: Bearer ${SERVANT_INGEST_TOKEN}` and `benchmark-results.json`. The endpoint validates every variant and metric, evaluates regressions against pinned baselines, saves the run, and returns HTTP `201`. If either setting is absent, the upload step logs a skip notice and succeeds cleanly.
 
+### Managing GitHub PRs & Dependabot with Google AI Studio
+* **Prevent workspace drift:** Batch-merge green PRs on GitHub using **Squash and merge** (enable **Automatically delete head branches**), then sync/pull `main` back into AI Studio before making the next AI Studio edit. Never edit the same files concurrently on a GitHub branch and in AI Studio.
+* **Grouped Dependabot updates:** `.github/dependabot.yml` groups `minor`/`patch` bumps per ecosystem, sets `open-pull-requests-limit`, and ignores `semver-major` bumps on root `/` so Next.js/React/Studio major upgrades stay intentional inside AI Studio while `/templates/node` and `/templates/node-fastify` lockfiles stay tested via `servers-smoke.yml`.
+* **Post-merge Compose checks:** Because `stack-smoke.yml` runs on push to `main` and nightly (not on `pull_request`), confirm the post-merge **Full-Stack Compose Smoke** run turns green whenever merging PRs touching `scripts/Dockerfile.smoke-runner`, `docker-compose.all.coolify.yml`, `docker-compose.postgres.yml`, or `templates/php-fpm-nginx/**`.
+
 ### Notifications & Programmatic Access
 * **Email / Mobile / Slack / Discord:** Enable GitHub Actions failure notifications for scheduled nightly runs (`stack-smoke.yml` and `benchmarks.yml`), or add an `if: failure()` webhook step (store the webhook URL in repository Secrets).
 * **CLI & Agent Polling:** Inspect runs directly from local terminals or autonomous agents:
@@ -94,6 +99,6 @@ gh run view <run-id> --repo le-long-code/servant --log-failed
 - [x] `scripts/test-plugins.sh` and `scripts/test-mcp.sh` emit `$GITHUB_STEP_SUMMARY` Markdown rows, persist logs under `LOG_DIR`, and dump container/Compose logs on failure before cleanup.
 - [x] `scripts/benchmark.sh` measures `php-fpm-nginx` latency/RSS/image size plus `coldStartMs`, `p50Ms`, `p95Ms`, `avgLatencyMs`, and `requestsPerSec`, and supports `BENCH_OUTPUT_JSON`, `BENCH_LABEL`, and `$GITHUB_STEP_SUMMARY`.
 - [x] `POST /api/history/ingest` accepts Bearer-authenticated `benchmark-results.json` uploads (failing closed with `503` when `BENCHMARK_INGEST_TOKEN` is unset) and stores runs + regression checks in PostgreSQL.
-- [x] Five focused workflows created under `.github/workflows/` plus `.github/dependabot.yml`.
+- [x] Five focused workflows created under `.github/workflows/` plus grouped `.github/dependabot.yml` (root `/` majors ignored for AI Studio safety) and `scripts/Dockerfile.smoke-runner` aligned to `alpine:3.25`.
 - [x] `README.md`, `CONTRIBUTING.md`, `docs/COOLIFY_ALL_SERVERS_TESTING.md`, `docs/BENCHMARKING.md`, `lib/docs-catalog.ts`, and `CHANGELOG.md` updated.
 - [x] Shell scripts pass `bash -n`, workflow YAML files parse cleanly, unit tests pass, and Next.js lint/build succeed.
