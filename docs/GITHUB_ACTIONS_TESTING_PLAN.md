@@ -54,6 +54,17 @@ curl -fsS -X POST \
   -d '{"event_type":"coolify-deploy","client_payload":{"phase":"configured"}}'
 ```
 
+### Automatic Benchmark Storage in SERVANT Studio (`POST /api/history/ingest`)
+`.github/workflows/benchmarks.yml` can automatically store every scheduled or manual benchmark run in the published SERVANT Studio PostgreSQL history database:
+
+1. **In the published app (server-side Secrets):**
+   * `BENCHMARK_INGEST_TOKEN` — strong random secret (e.g. `openssl rand -hex 32`). Leave empty to fail closed with HTTP `503`.
+   * `BENCHMARK_INGEST_EMAIL` *(optional)* — email recorded as the author for CI runs (defaults to `ci@github-actions.local`).
+2. **In GitHub (`Settings -> Secrets and variables -> Actions`):**
+   * Secret `SERVANT_INGEST_TOKEN` — exact same value as `BENCHMARK_INGEST_TOKEN`.
+   * Variable `SERVANT_SITE_URL` — base URL of the published app that serves `/api/history/ingest` directly without a login redirect (for example `https://servant.ai.studio` if API routes accept direct Bearer requests, otherwise the public Cloud Run/Coolify URL).
+3. **Behavior:** When both are set, the workflow sends `POST ${SERVANT_SITE_URL}/api/history/ingest` with `Authorization: Bearer ${SERVANT_INGEST_TOKEN}` and `benchmark-results.json`. The endpoint validates every variant and metric, evaluates regressions against pinned baselines, saves the run, and returns HTTP `201`. If either setting is absent, the upload step logs a skip notice and succeeds cleanly.
+
 ### Notifications & Programmatic Access
 * **Email / Mobile / Slack / Discord:** Enable GitHub Actions failure notifications for scheduled nightly runs (`stack-smoke.yml` and `benchmarks.yml`), or add an `if: failure()` webhook step (store the webhook URL in repository Secrets).
 * **CLI & Agent Polling:** Inspect runs directly from local terminals or autonomous agents:
@@ -75,12 +86,14 @@ gh run view <run-id> --repo le-long-code/servant --log-failed
 3. In **Settings -> Environments**, create **`staging`** and add secrets: `ADMIN_TOKEN`, `MCP_TOKEN`, plus variables: `REMOTE_BASE_DOMAIN`, `ALLOWED_ORIGIN` (optional `REMOTE_URLS` if not using wildcard subdomains).
 4. In **Settings -> Rules -> Rulesets**, add a branch rule for `main` requiring status checks from `ci.yml` and `smoke-summary`.
 5. Run **Actions -> Servers Smoke -> Run workflow** once manually to seed Buildx GHA caches and verify all 9 server base images pull cleanly.
+6. *(Optional)* To auto-store weekly benchmarks in SERVANT Studio, set `BENCHMARK_INGEST_TOKEN` in the published app secrets and configure `SERVANT_INGEST_TOKEN` (secret) + `SERVANT_SITE_URL` (variable) under **Settings -> Secrets and variables -> Actions**.
 
 ## 6. Acceptance Checks & Verification
 
 - [x] Plan committed at `docs/GITHUB_ACTIONS_TESTING_PLAN.md` and registered in Studio Docs API (`app/api/docs/route.ts`).
 - [x] `scripts/test-plugins.sh` and `scripts/test-mcp.sh` emit `$GITHUB_STEP_SUMMARY` Markdown rows, persist logs under `LOG_DIR`, and dump container/Compose logs on failure before cleanup.
-- [x] `scripts/benchmark.sh` measures `php-fpm-nginx` latency/RSS/image size and supports `BENCH_OUTPUT_JSON` + `$GITHUB_STEP_SUMMARY`.
+- [x] `scripts/benchmark.sh` measures `php-fpm-nginx` latency/RSS/image size plus `coldStartMs`, `p50Ms`, `p95Ms`, `avgLatencyMs`, and `requestsPerSec`, and supports `BENCH_OUTPUT_JSON`, `BENCH_LABEL`, and `$GITHUB_STEP_SUMMARY`.
+- [x] `POST /api/history/ingest` accepts Bearer-authenticated `benchmark-results.json` uploads (failing closed with `503` when `BENCHMARK_INGEST_TOKEN` is unset) and stores runs + regression checks in PostgreSQL.
 - [x] Five focused workflows created under `.github/workflows/` plus `.github/dependabot.yml`.
 - [x] `README.md`, `CONTRIBUTING.md`, `docs/COOLIFY_ALL_SERVERS_TESTING.md`, `docs/BENCHMARKING.md`, `lib/docs-catalog.ts`, and `CHANGELOG.md` updated.
 - [x] Shell scripts pass `bash -n`, workflow YAML files parse cleanly, unit tests pass, and Next.js lint/build succeed.
