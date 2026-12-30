@@ -30,7 +30,7 @@ SERVANT helps engineering teams and autonomous AI agents scaffold, inspect, benc
 Keep all 9 base SERVANT servers lean and stateless while adding full agent-native state via one zero-dependency Node.js 22+ companion container (`templates/agent-hub`, port `3100`):
 
 - **Persistent Memory (SQLite + FTS5)**: Embedded `node:sqlite` (`journal_mode = DELETE`, `busy_timeout = 5000`, `foreign_keys = ON`) with BM25 FTS5 recall and an optional external PostgreSQL scale contract via `DATABASE_URL`.
-- **Hybrid VFS + Multimedia Store + ZIP Packs**: SHA-256 content-addressed blobs with deduplication, quotas, versioning, soft-delete, read-only `/packs/<packId>/...` ZIP mounts (no extraction), atomic snapshot export/import (`STORE` method `0` for media, `DEFLATE` for text), and HMAC-signed `/vfs/download/:hash` URLs with HTTP `Range` (`206 Partial Content`).
+- **Hybrid VFS + Multimedia Store + ZIP Packs**: SHA-256 content-addressed blobs with deduplication, quotas, versioning, soft-delete, streaming `POST`/`PUT /vfs/upload` with magic-byte validation, read-only `/packs/<packId>/...` ZIP mounts (no extraction), atomic snapshot export/import (`STORE` method `0` for media, `DEFLATE` for text), and HMAC-signed `/vfs/download/:hash` URLs with immutable caching and HTTP `Range` (`206 Partial Content`).
 - **Durable Leased Scheduler & Signed Webhooks**: `idempotency_key`, exponential backoff, `dead_letter`, recurring intervals, and `HMAC-SHA256` (`X-Servant-Signature`) outbound webhooks with optional `WEBHOOK_ALLOWED_HOSTS` SSRF guard.
 - **Agent-Native Project Management CMS**: Projects, optimistic-locked tasks with time-bounded agent leasing, comments, human-in-the-loop approvals, append-only audit log, and compact `servant://workspace/{workspace}/brief` resource.
 
@@ -100,6 +100,8 @@ Five workflows under `.github/workflows/` automatically test all 9 server templa
 
 ## Documentation Index
 
+- [Client App Integration Tutorials (MCP, Plugins, Postgres, Media, Webhooks & TS Client)](./docs/CLIENT_APP_TUTORIALS.md)
+- [Multimedia Storage Guide (PostgreSQL `media` Schema + CAS / S3 + Magic-Byte Hardening)](./docs/MULTIMEDIA_STORAGE_GUIDE.md)
 - [GitHub Actions Testing Plan & Automation Guide](./docs/GITHUB_ACTIONS_TESTING_PLAN.md)
 - [Coolify All-Servers Testing Guide](./docs/COOLIFY_ALL_SERVERS_TESTING.md)
 - [V3.0 Language & Architecture Guide (Companion vs. Embedded vs. Plugins)](./docs/V3_LANGUAGE_AND_ARCHITECTURE_GUIDE.md)

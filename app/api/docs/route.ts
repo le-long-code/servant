@@ -25,6 +25,9 @@ const DOC_FILES = [
   { id: 'agent-hub-contract', title: 'Agent Hub V3.0 Contract (JSON)', path: 'docs/agent-hub/agent-hub-contract.json' },
   { id: 'pg-plugin-plan', title: 'PostgreSQL Plugin Ecosystem Plan', path: 'docs/PG_PLUGIN_ECOSYSTEM_PLAN.md' },
   { id: 'pg-manager-contract', title: 'PG Manager Plugin Contract (JSON)', path: 'docs/db-contract/pg-manager-contract.json' },
+  { id: 'client-app-tutorials', title: 'Client App Integration Tutorials', path: 'docs/CLIENT_APP_TUTORIALS.md' },
+  { id: 'multimedia-storage-guide', title: 'Multimedia Storage Guide', path: 'docs/MULTIMEDIA_STORAGE_GUIDE.md' },
+  { id: 'media-contract', title: 'Multimedia Contract (JSON)', path: 'docs/media-contract/media-contract.json' },
 ];
 
 export async function GET() {

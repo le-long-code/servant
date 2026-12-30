@@ -41,14 +41,18 @@ Upgrade SERVANT into a full **agent-native platform** by adding **one lightweigh
 - [x] **Phase 6 — Unit & Security Tests**: `templates/agent-hub/agent-hub.test.mjs` covering all VFS, ZIP security, memory, scheduler, CMS, approval, webhook, and MCP auth invariants.
 - [x] **Phase 7 — Docs, Env & Compose Upgrade**: Update `README.md`, `docs/MCP_ECOSYSTEM.md`, `CHANGELOG.md`, `.env.example`, and optional `agent-hub` profile in `docker-compose.all.coolify.yml`.
 
+- [x] **Phase 8 — Streaming Multimedia Hardening & Client Tutorials**: Add `POST`/`PUT /vfs/upload` streaming endpoint with magic-byte validation, active web/executable blocking, deterministic staging cleanup, immutable `ETag` downloads, `docs/media-contract/media-contract.json`, `scripts/postgres-init/02-init-media-schema.sql`, `docs/MULTIMEDIA_STORAGE_GUIDE.md`, and `docs/CLIENT_APP_TUTORIALS.md` (**10/10 PASS** in `agent-hub.test.mjs`).
+
 ## Verification Gates
 
 | Component | Local Verification | Container / Scale Gate |
 | --- | --- | --- |
-| `templates/agent-hub` | `node --test templates/agent-hub/agent-hub.test.mjs` (**6/6 PASS**), `node --check` (**OK**), contract JSON (**OK**) | `docker compose -f templates/agent-hub/docker-compose.yml up --build` (Docker-gated; Docker not installed locally) |
+| `templates/agent-hub` | `node --test templates/agent-hub/agent-hub.test.mjs` (**10/10 PASS**), `node --check` (**OK**), contract JSON (**OK**) | `docker compose -f templates/agent-hub/docker-compose.yml up --build` (Docker-gated; Docker not installed locally) |
 | 9 base SERVANT runtimes | Untouched (remain lean & `CGO_ENABLED=0`) | Existing `MODE=docker VARIANT=all ./scripts/test-mcp.sh` |
 | Studio app | `lib/mcp-plan.test.ts` + `lib/papihost-mcp.test.ts` (**13/13 PASS**), `compile_applet` + `lint_applet` | — |
 
 ## Further Reading
 
+- [Client App Integration Tutorials](./CLIENT_APP_TUTORIALS.md) — end-to-end cURL, Python, and TypeScript recipes for every SERVANT feature.
+- [Multimedia Storage Guide](./MULTIMEDIA_STORAGE_GUIDE.md) — PostgreSQL `media` metadata schema, streaming uploads, magic-byte validation, GC, backups, and per-runtime patterns.
 - [V3.0 Language & Architecture Guide (Companion vs. Embedded vs. Plugins)](./V3_LANGUAGE_AND_ARCHITECTURE_GUIDE.md) — full trade-off matrix, plugin-sandbox assessment, per-language implications, measured LOC counts, and side-by-side code snippets.

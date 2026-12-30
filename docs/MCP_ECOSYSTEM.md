@@ -118,7 +118,9 @@ While all 9 base SERVANT runtimes remain stateless on MCP `2.5.0`, the optional 
 
 - **32 typed MCP tools** (see [`docs/agent-hub/agent-hub-contract.json`](./agent-hub/agent-hub-contract.json)) covering FTS5 persistent memory, hybrid content-addressed VFS + read-only ZIP pack mounts & snapshots, durable leased job scheduling with HMAC-signed webhooks, and an agent-native CMS with task leasing, optimistic locking, approvals, and audit logging.
 - **2 resources**: `servant://hub/status` and `servant://workspace/{workspace}/brief`.
-- **Signed multimedia delivery**: `GET /vfs/download/:blobHash` with HMAC-SHA256 verification, `X-Content-Type-Options: nosniff`, `Content-Disposition: attachment`, and HTTP `Range` (`206 Partial Content` / `416`).
+- **Streaming multimedia upload**: `POST`/`PUT /vfs/upload` (operator token, magic-byte validation, on-the-fly SHA-256, quota enforcement, deterministic staging cleanup).
+- **Signed multimedia delivery**: `GET`/`HEAD /vfs/download/:blobHash` with HMAC-SHA256 verification, `X-Content-Type-Options: nosniff`, `Content-Disposition: attachment`, `ETag`, immutable caching, and HTTP `Range` (`206 Partial Content` / `416`).
+- **Client tutorials & media architecture**: See [`docs/CLIENT_APP_TUTORIALS.md`](./CLIENT_APP_TUTORIALS.md) and [`docs/MULTIMEDIA_STORAGE_GUIDE.md`](./MULTIMEDIA_STORAGE_GUIDE.md).
 - Full architecture, SQLite pragmas (`DELETE` / `busy_timeout=5000`), and rollout checklist: [`docs/AGENT_HUB_V3_PLAN.md`](./AGENT_HUB_V3_PLAN.md).
 - Companion vs. embedded vs. plugin trade-offs, per-language implications, and code comparisons: [`docs/V3_LANGUAGE_AND_ARCHITECTURE_GUIDE.md`](./V3_LANGUAGE_AND_ARCHITECTURE_GUIDE.md).
 - Enable alongside the unified stack via `docker compose -f docker-compose.all.coolify.yml --profile agent-hub up -d servant-agent-hub`.

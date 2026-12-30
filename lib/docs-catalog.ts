@@ -39,7 +39,8 @@ export interface DocChapter {
     | 'vps-cloud-init'
     | 'coolify-deploy'
     | 'benchmarking'
-    | 'api-reference';
+    | 'api-reference'
+    | 'client-tutorials';
   number: string;
   title: string;
   shortTitle: string;
@@ -803,6 +804,139 @@ ADMIN_TOKEN="$ADMIN_TOKEN" MCP_TOKEN="$MCP_TOKEN" \\
             v.description,
           ]),
         },
+      },
+    ],
+  },
+  {
+    id: 'client-tutorials',
+    number: '07',
+    title: 'Client App Tutorials (MCP, Plugins, Postgres, Media & Webhooks)',
+    shortTitle: 'Client Tutorials',
+    audience: 'App Developers & Agent Builders',
+    updatedAt: 'Dec 2026 · V3.0 + Media Contract',
+    summary:
+      'Copy-ready integration tutorials for calling base SERVANT servers (:3000), managing PostgreSQL data with 3-tier roles, streaming multimedia uploads (:3100/vfs/upload), mounting ZIP packs, using FTS5 memory & CMS leasing, and verifying signed webhooks.',
+    keywords: [
+      'tutorial',
+      'client',
+      'mcp',
+      'upload',
+      'multimedia',
+      'vfs',
+      'video',
+      'pdf',
+      'image',
+      'range',
+      'postgres',
+      'pg-manager',
+      'zip',
+      'webhook',
+      'hmac',
+      'typescript',
+      'cms',
+      'memory',
+    ],
+    sections: [
+      {
+        id: 'client-auth-scopes',
+        title: '1. Endpoints & Token Scopes',
+        summary:
+          'Keep tokens server-side (BFF / API routes) and never mix `ADMIN_TOKEN`, `MCP_TOKEN`, `MCP_READONLY_TOKEN`, and `PG_ADMIN_TOKEN`.',
+        paragraphs: [
+          'Browser requests with a non-empty `Origin` header must match `MCP_ALLOWED_ORIGINS` or they fail closed with HTTP `403 ORIGIN_NOT_ALLOWED`.',
+        ],
+        table: {
+          caption: 'SERVANT Client Endpoints & Required Auth',
+          headers: ['Endpoint', 'Method', 'Token / Auth', 'Purpose'],
+          rows: [
+            ['/admin/plugins/*', 'GET/POST/DELETE', 'ADMIN_TOKEN', 'Upload, activate, deactivate, and delete .zip plugins'],
+            ['/mcp (:3000)', 'POST', 'MCP_READONLY_TOKEN / MCP_TOKEN / PG_ADMIN_TOKEN', 'Stateless MCP 2.5.0 tools, resources & plugin invocations'],
+            ['/mcp (:3100)', 'POST', 'MCP_READONLY_TOKEN / MCP_TOKEN', 'Agent Hub V3.0 memory, VFS, ZIP packs, scheduler & CMS'],
+            ['/vfs/upload (:3100)', 'POST / PUT', 'MCP_TOKEN (operator only)', 'Streaming binary upload with magic-byte & SHA-256 verification'],
+            ['/vfs/download/:sha256', 'GET / HEAD', 'HMAC sig (ws, exp, name, sig)', 'Signed immutable download with HTTP Range (206) seeking'],
+          ],
+        },
+      },
+      {
+        id: 'client-mcp-plugins',
+        title: '2. Base MCP, Plugins & PostgreSQL 3-Tier CRUD',
+        summary:
+          'Call stateless JSON-RPC 2.0 on `:3000/mcp` to inspect health/metrics, validate manifests, and invoke `pg-manager` routes under least-privilege roles.',
+        paragraphs: [
+          'Always preview destructive plugin routes (`DELETE`, `/sql`) with `dry_run: true` before sending `confirm` equal to the exact target name (`EXECUTE` for `/sql`).',
+        ],
+        codeBlocks: [
+          {
+            label: 'cURL · Base MCP & pg-manager dry_run',
+            language: 'bash',
+            code: `# 1. Read live metrics resource
+curl -sS -X POST "$SERVANT_URL/mcp" \\
+  -H "Authorization: Bearer $MCP_READONLY_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"servant://server/metrics"}}'
+
+# 2. Preview a PostgreSQL query via pg-manager (pg-admin token)
+curl -sS -X POST "$SERVANT_URL/mcp" \\
+  -H "Authorization: Bearer $PG_ADMIN_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"servant_invoke_plugin","arguments":{"pluginId":"pg-manager","method":"POST","path":"/sql","dry_run":true,"body":{"sql":"SELECT count(*) FROM media.assets"}}}}'`,
+          },
+        ],
+      },
+      {
+        id: 'client-media-streaming',
+        title: '3. Multimedia Streaming Uploads & Signed Range Downloads',
+        summary:
+          'Keep metadata, tags, and search vectors in PostgreSQL (`media` schema) and stream images, PDFs, audio, and videos through `POST /vfs/upload` on `:3100`.',
+        paragraphs: [
+          'Store only the immutable `blobHash` and virtual `path` inside your PostgreSQL project rows, then mint fresh short-lived signed URLs on read via `vfs_sign_url`.',
+        ],
+        bullets: [
+          'Magic-byte validation checks the first 512 bytes and blocks spoofed types (`415 MIME_MISMATCH`), executables (`415 EXECUTABLE_REJECTED`), and active HTML/SVG/JS (`415 ACTIVE_CONTENT_BLOCKED`).',
+          'Downloads enforce `nosniff`, `Content-Disposition: attachment`, immutable `ETag` caching, and `206 Partial Content` for video/audio scrubbing.',
+          'Failed, oversized (`413`), or over-quota (`507`) uploads automatically delete temporary staging files.',
+        ],
+        codeBlocks: [
+          {
+            label: 'cURL · Stream upload + Range download',
+            language: 'bash',
+            code: `FILE="./hero.png"
+SHA256="$(sha256sum "$FILE" | awk '{print $1}')"
+
+UPLOAD="$(curl -sS -X POST \\
+  "$HUB_URL/vfs/upload?workspace=acme&path=images/hero.png&tags=hero,launch&sha256=$SHA256" \\
+  -H "Authorization: Bearer $MCP_TOKEN" \\
+  -H "Content-Type: image/png" \\
+  --data-binary "@$FILE")"
+
+DL_URL="$(echo "$UPLOAD" | jq -r '.downloadUrl')"
+curl -i -sS -H "Range: bytes=0-1023" "$HUB_URL$DL_URL" -o /tmp/hero-head.bin`,
+          },
+        ],
+      },
+      {
+        id: 'client-memory-cms-webhooks',
+        title: '4. Memory, CMS Leasing, Brief Resource & Signed Webhooks',
+        summary:
+          'Coordinate multi-agent tasks with optimistic locking (`expectedVersion`), time-bounded leases (`cms_task_claim`), human approvals, and HMAC-verified webhooks.',
+        paragraphs: [
+          'Read `servant://workspace/{workspace}/brief` at the start of an agent run to load project goals, open blockers, pending approvals, and pinned FTS5 memories in one call. See `docs/CLIENT_APP_TUTORIALS.md` in the **Repo Docs** tab for the full TypeScript client class, ZIP pack examples, and Python snippets.',
+        ],
+        codeBlocks: [
+          {
+            label: 'TypeScript · Verify X-Servant-Signature',
+            language: 'typescript',
+            code: `import crypto from 'node:crypto';
+
+export function verifyServantWebhook(rawBody: string, signatureHeader: string | null, secret: string): boolean {
+  if (!signatureHeader || !secret) return false;
+  const expected = \`sha256=\${crypto.createHmac('sha256', secret).update(rawBody, 'utf8').digest('hex')}\`;
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(signatureHeader.trim(), 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}`,
+          },
+        ],
       },
     ],
   },
