@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -9,7 +11,10 @@ import { createAgentHubServer, PROTOCOL_VERSION, SERVER_VERSION } from './server
 import {
   AgentStateStore,
   assertSafeWebhookTarget,
+  dispatchPinnedWebhook,
   isBlockedWebhookIp,
+  resolvePinnedWebhookTarget,
+  sendPinnedWebhookRequest,
   StoreError,
 } from './state-store.mjs';
 import {
@@ -707,4 +712,292 @@ test('SSRF guard blocks private, loopback, metadata, IPv6-mapped IPs, credential
   assert.equal(tickOut.results[0].status, 'dead_letter');
   assert.match(tickOut.results[0].error || '', /blocked IP/i);
 });
+
+function createMockRequestImpl({ statusCode = 200, headers = {}, onRequest = null } = {}) {
+  return (options, callback) => {
+    const req = new EventEmitter();
+    const chunks = [];
+    req.write = (chunk) => {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+      return true;
+    };
+    req.destroy = (err) => {
+      if (err) {
+        process.nextTick(() => req.emit('error', err));
+      }
+    };
+    req.end = () => {
+      const body = Buffer.concat(chunks).toString('utf8');
+      if (typeof onRequest === 'function') {
+        onRequest(options, body);
+      }
+      const res = new EventEmitter();
+      res.statusCode = statusCode;
+      res.headers = headers;
+      res.resume = () => {
+        process.nextTick(() => res.emit('end'));
+      };
+      process.nextTick(() => callback(res));
+    };
+    return req;
+  };
+}
+
+test('outbound webhook dispatch pins resolved IP, preserves Host header and TLS SNI, blocks redirects, and enforces allowlist', async (t) => {
+  // 1. resolvePinnedWebhookTarget validates DNS, rejects zone IDs, and skips DNS for public literal IPs
+  let dnsCalls = 0;
+  const flippingLookup = async (host) => {
+    dnsCalls += 1;
+    if (host === 'zone.example') {
+      return [{ address: '93.184.216.34%eth0', family: 4 }];
+    }
+    if (host === 'badip.example') {
+      return [{ address: 'not-an-ip', family: 4 }];
+    }
+    // First call returns public IP; any subsequent call simulates mid-flight DNS rebinding to loopback
+    return [{ address: dnsCalls === 1 ? '93.184.216.34' : '127.0.0.1', family: 4 }];
+  };
+
+  await assert.rejects(
+    () => resolvePinnedWebhookTarget('https://zone.example/hook', { allowedHosts: ['zone.example'], dnsLookup: flippingLookup }),
+    (err) => err instanceof StoreError && err.code === 'WEBHOOK_TARGET_BLOCKED'
+  );
+  await assert.rejects(
+    () => resolvePinnedWebhookTarget('https://badip.example/hook', { allowedHosts: ['badip.example'], dnsLookup: flippingLookup }),
+    (err) => err instanceof StoreError && err.code === 'WEBHOOK_TARGET_BLOCKED'
+  );
+
+  // Disallowed host fails before DNS or request execution
+  let requestInvoked = false;
+  dnsCalls = 0;
+  await assert.rejects(
+    () => dispatchPinnedWebhook('https://evil.example/hook', {
+      allowedHosts: ['hooks.example'],
+      dnsLookup: flippingLookup,
+      requestImpl: createMockRequestImpl({
+        onRequest: () => { requestInvoked = true; },
+      }),
+    }),
+    (err) => err instanceof StoreError && err.code === 'WEBHOOK_HOST_NOT_ALLOWED'
+  );
+  assert.equal(dnsCalls, 0);
+  assert.equal(requestInvoked, false);
+
+  // 2. DNS resolves exactly once; connect options pin validated IP while preserving Host and TLS SNI
+  let capturedOpts = null;
+  let capturedBody = '';
+  dnsCalls = 0;
+  const dispatchRes = await dispatchPinnedWebhook('https://hooks.example:8443/deploy?v=1', {
+    allowedHosts: ['hooks.example'],
+    dnsLookup: flippingLookup,
+    headers: {
+      'Content-Type': 'application/json',
+      host: 'spoofed.example', // Must be overridden by original parsed.host
+      'X-Custom': 'ok',
+    },
+    body: JSON.stringify({ event: 'release' }),
+    requestImpl: createMockRequestImpl({
+      statusCode: 204,
+      onRequest: (opts, body) => {
+        capturedOpts = opts;
+        capturedBody = body;
+      },
+    }),
+  });
+  assert.equal(dispatchRes.ok, true);
+  assert.equal(dispatchRes.status, 204);
+  assert.equal(dispatchRes.redirect, 'error');
+  assert.equal(dnsCalls, 1, 'DNS must only be resolved once to eliminate rebinding window');
+  assert.equal(capturedOpts.hostname, '93.184.216.34');
+  assert.equal(capturedOpts.family, 4);
+  assert.equal(capturedOpts.port, 8443);
+  assert.equal(capturedOpts.path, '/deploy?v=1');
+  assert.equal(capturedOpts.agent, false);
+  assert.equal(capturedOpts.headers.Host, 'hooks.example:8443');
+  assert.equal(capturedOpts.headers.host, undefined);
+  assert.equal(capturedOpts.headers['X-Custom'], 'ok');
+  assert.equal(capturedOpts.servername, 'hooks.example');
+  assert.equal(capturedBody, '{"event":"release"}');
+
+  // Verify pinned lookup callback never falls back to system DNS and handles single/all/family mismatch
+  const singleLookup = await new Promise((resolve, reject) => {
+    capturedOpts.lookup('hooks.example', {}, (err, address, family) => (err ? reject(err) : resolve({ address, family })));
+  });
+  assert.deepEqual(singleLookup, { address: '93.184.216.34', family: 4 });
+
+  const allLookup = await new Promise((resolve, reject) => {
+    capturedOpts.lookup('hooks.example', { all: true }, (err, records) => (err ? reject(err) : resolve(records)));
+  });
+  assert.deepEqual(allLookup, [{ address: '93.184.216.34', family: 4 }]);
+
+  await assert.rejects(
+    () => new Promise((resolve, reject) => {
+      capturedOpts.lookup('hooks.example', { family: 6 }, (err, addr) => (err ? reject(err) : resolve(addr)));
+    }),
+    (err) => err?.code === 'ENOTFOUND'
+  );
+
+  // 3. Literal IPv6 HTTPS skips DNS and omits TLS SNI per RFC 6066 while preserving bracketed Host
+  let v6Opts = null;
+  let v6DnsCalled = false;
+  await dispatchPinnedWebhook('https://[2606:2800:220:1:248:1893:25c8:1946]:8443/hook', {
+    allowedHosts: ['2606:2800:220:1:248:1893:25c8:1946'],
+    dnsLookup: async () => {
+      v6DnsCalled = true;
+      return [{ address: '93.184.216.34', family: 4 }];
+    },
+    body: '{}',
+    requestImpl: createMockRequestImpl({
+      statusCode: 200,
+      onRequest: (opts) => { v6Opts = opts; },
+    }),
+  });
+  assert.equal(v6DnsCalled, false);
+  assert.equal(v6Opts.hostname, '2606:2800:220:1:248:1893:25c8:1946');
+  assert.equal(v6Opts.family, 6);
+  assert.equal(v6Opts.headers.Host, '[2606:2800:220:1:248:1893:25c8:1946]:8443');
+  assert.equal('servername' in v6Opts, false);
+
+  // 4. Real local HTTP server test verifies TCP connect pinning, Host header preservation, and redirect rejection
+  const received = [];
+  let redirectTargetHit = false;
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      received.push({
+        method: req.method,
+        url: req.url,
+        host: req.headers.host,
+        sig: req.headers['x-servant-signature'],
+        body: Buffer.concat(chunks).toString('utf8'),
+      });
+      if (req.url === '/redirect-source') {
+        res.writeHead(302, { Location: `http://127.0.0.1:${server.address().port}/redirect-target` });
+        res.end();
+        return;
+      }
+      if (req.url === '/redirect-target') {
+        redirectTargetHit = true;
+        res.writeHead(200);
+        res.end('should-not-hit');
+        return;
+      }
+      if (req.url === '/fail') {
+        res.writeHead(500);
+        res.end('err');
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{"received":true}');
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const port = server.address().port;
+
+  const okResp = await sendPinnedWebhookRequest(
+    {
+      url: `http://hooks.example:${port}/webhook`,
+      parsed: new URL(`http://hooks.example:${port}/webhook`),
+      hostname: 'hooks.example',
+      hostHeader: `hooks.example:${port}`,
+      isLiteralIp: false,
+      pinnedAddress: '127.0.0.1',
+      pinnedFamily: 4,
+    },
+    {
+      headers: { 'Content-Type': 'application/json', 'X-Servant-Signature': 'sha256=abc' },
+      body: '{"ok":1}',
+    }
+  );
+  assert.equal(okResp.ok, true);
+  assert.equal(okResp.status, 200);
+  assert.equal(received[0].host, `hooks.example:${port}`);
+  assert.equal(received[0].sig, 'sha256=abc');
+  assert.equal(received[0].body, '{"ok":1}');
+
+  await assert.rejects(
+    () => sendPinnedWebhookRequest(
+      {
+        url: `http://hooks.example:${port}/redirect-source`,
+        parsed: new URL(`http://hooks.example:${port}/redirect-source`),
+        hostname: 'hooks.example',
+        hostHeader: `hooks.example:${port}`,
+        isLiteralIp: false,
+        pinnedAddress: '127.0.0.1',
+        pinnedFamily: 4,
+      },
+      { body: '{}' }
+    ),
+    (err) => err instanceof StoreError && err.code === 'WEBHOOK_REDIRECT_BLOCKED'
+  );
+  assert.equal(redirectTargetHit, false, 'redirect target must never be requested');
+
+  const failResp = await sendPinnedWebhookRequest(
+    {
+      url: `http://hooks.example:${port}/fail`,
+      parsed: new URL(`http://hooks.example:${port}/fail`),
+      hostname: 'hooks.example',
+      hostHeader: `hooks.example:${port}`,
+      isLiteralIp: false,
+      pinnedAddress: '127.0.0.1',
+      pinnedFamily: 4,
+    },
+    { body: '{}' }
+  );
+  assert.equal(failResp.ok, false);
+  assert.equal(failResp.status, 500);
+
+  // 5. AgentStateStore.tickDueJobs end-to-end uses pinned dispatch with HMAC signature and blocks 3xx
+  const dir = makeTempDir();
+  const webhookSecret = 'whsec_pin_test_456';
+  let storeDnsCalls = 0;
+  let storeReqOpts = null;
+  let storeReqBody = '';
+  let mockStatus = 200;
+  const store = new AgentStateStore({
+    dataDir: dir,
+    webhookSecret,
+    webhookAllowedHosts: ['hooks.example'],
+    dnsLookup: async () => {
+      storeDnsCalls += 1;
+      return [{ address: storeDnsCalls === 1 ? '93.184.216.34' : '127.0.0.1', family: 4 }];
+    },
+    webhookRequestImpl: (opts, cb) => createMockRequestImpl({
+      statusCode: mockStatus,
+      onRequest: (o, b) => {
+        storeReqOpts = o;
+        storeReqBody = b;
+      },
+    })(opts, cb),
+  });
+  t.after(() => {
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  store.enqueueJob({ target: 'https://hooks.example/events', payload: { ping: true }, maxAttempts: 1 });
+  const tickOk = await store.tickDueJobs({ now: new Date(Date.now() + 1000) });
+  assert.equal(tickOk.processed, 1);
+  assert.equal(tickOk.results[0].ok, true);
+  assert.equal(tickOk.results[0].status, 'completed');
+  assert.equal(storeDnsCalls, 1);
+  assert.equal(storeReqOpts.hostname, '93.184.216.34');
+  assert.equal(storeReqOpts.headers.Host, 'hooks.example');
+  assert.equal(storeReqOpts.servername, 'hooks.example');
+  const expectedSig = `sha256=${crypto.createHmac('sha256', webhookSecret).update(storeReqBody).digest('hex')}`;
+  assert.equal(storeReqOpts.headers['X-Servant-Signature'], expectedSig);
+
+  // Redirect returned during tickDueJobs fails job as dead_letter
+  storeDnsCalls = 0;
+  mockStatus = 301;
+  store.enqueueJob({ target: 'https://hooks.example/moved', payload: { ping: true }, maxAttempts: 1 });
+  const tickRedir = await store.tickDueJobs({ now: new Date(Date.now() + 2000) });
+  assert.equal(tickRedir.processed, 1);
+  assert.equal(tickRedir.results[0].ok, false);
+  assert.equal(tickRedir.results[0].status, 'dead_letter');
+  assert.match(tickRedir.results[0].error || '', /redirect blocked/i);
+});
+
 

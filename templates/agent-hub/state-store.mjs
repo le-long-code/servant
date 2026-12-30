@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
 import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -262,10 +264,24 @@ export function validateWebhookUrl(target, { allowedHosts = [] } = {}) {
   return { url: parsed.toString(), hostname, isLiteralIp: net.isIP(hostname) !== 0 };
 }
 
-export async function assertSafeWebhookTarget(target, { allowedHosts = [], dnsLookup = null } = {}) {
+export async function resolvePinnedWebhookTarget(target, { allowedHosts = [], dnsLookup = null } = {}) {
   const checked = validateWebhookUrl(target, { allowedHosts });
+  const parsed = new URL(checked.url);
   if (checked.isLiteralIp) {
-    return checked.url;
+    const family = net.isIP(checked.hostname);
+    if (family === 0 || isBlockedWebhookIp(checked.hostname)) {
+      throw new StoreError('WEBHOOK_TARGET_BLOCKED', `Webhook target IP "${checked.hostname}" is in a blocked range`, 403);
+    }
+    return {
+      url: checked.url,
+      parsed,
+      hostname: checked.hostname,
+      hostHeader: parsed.host,
+      isLiteralIp: true,
+      pinnedAddress: checked.hostname,
+      pinnedFamily: family,
+      addresses: [{ address: checked.hostname, family }],
+    };
   }
   const lookupFn = dnsLookup || ((host, opts) => dns.lookup(host, opts));
   let records;
@@ -282,17 +298,216 @@ export async function assertSafeWebhookTarget(target, { allowedHosts = [], dnsLo
   if (list.length === 0) {
     throw new StoreError('WEBHOOK_DNS_FAILED', `Webhook host "${checked.hostname}" returned no DNS addresses`, 403);
   }
+  const addresses = [];
   for (const entry of list) {
-    const addr = typeof entry === 'string' ? entry : entry?.address;
-    if (!addr || isBlockedWebhookIp(addr)) {
+    const rawAddr = typeof entry === 'string' ? entry : entry?.address;
+    const cleaned = String(rawAddr || '').trim().replace(/^\[|\]$/g, '');
+    if (!cleaned || cleaned.includes('%')) {
       throw new StoreError(
         'WEBHOOK_TARGET_BLOCKED',
         `Webhook host "${checked.hostname}" resolves to a blocked IP address`,
         403
       );
     }
+    const family = net.isIP(cleaned);
+    if (family === 0 || isBlockedWebhookIp(cleaned)) {
+      throw new StoreError(
+        'WEBHOOK_TARGET_BLOCKED',
+        `Webhook host "${checked.hostname}" resolves to a blocked IP address`,
+        403
+      );
+    }
+    addresses.push({ address: cleaned, family });
   }
-  return checked.url;
+  const pinned = addresses[0];
+  return {
+    url: checked.url,
+    parsed,
+    hostname: checked.hostname,
+    hostHeader: parsed.host,
+    isLiteralIp: false,
+    pinnedAddress: pinned.address,
+    pinnedFamily: pinned.family,
+    addresses,
+  };
+}
+
+export async function assertSafeWebhookTarget(target, { allowedHosts = [], dnsLookup = null } = {}) {
+  const resolved = await resolvePinnedWebhookTarget(target, { allowedHosts, dnsLookup });
+  return resolved.url;
+}
+
+function createPinnedLookup(pinnedAddress, pinnedFamily, originalHostname) {
+  return (_hostname, opts, callback) => {
+    const cb = typeof opts === 'function' ? opts : callback;
+    const options = typeof opts === 'function' ? {} : (opts || {});
+    const requestedFamily = Number(options?.family || 0);
+    if (requestedFamily && requestedFamily !== pinnedFamily) {
+      const err = new Error(
+        `Pinned address family mismatch for "${originalHostname}": expected IPv${requestedFamily}, pinned IPv${pinnedFamily}`
+      );
+      err.code = 'ENOTFOUND';
+      process.nextTick(() => cb(err));
+      return;
+    }
+    if (options?.all) {
+      process.nextTick(() => cb(null, [{ address: pinnedAddress, family: pinnedFamily }]));
+      return;
+    }
+    process.nextTick(() => cb(null, pinnedAddress, pinnedFamily));
+  };
+}
+
+function normalizeOutboundHeaders(headers, hostHeader, bodyBuf) {
+  const out = {};
+  for (const [k, v] of Object.entries(headers || {})) {
+    if (v === undefined || v === null) {
+      continue;
+    }
+    const lower = k.toLowerCase();
+    if (lower === 'host' || lower === 'content-length') {
+      continue;
+    }
+    out[k] = v;
+  }
+  out.Host = hostHeader;
+  if (bodyBuf.length > 0) {
+    out['Content-Length'] = String(bodyBuf.length);
+  }
+  return out;
+}
+
+export async function sendPinnedWebhookRequest(
+  pinned,
+  {
+    method = 'POST',
+    headers = {},
+    body = '',
+    timeoutMs = 10_000,
+    requestImpl = null,
+  } = {}
+) {
+  const parsed = pinned?.parsed instanceof URL ? pinned.parsed : new URL(String(pinned?.url || ''));
+  const isHttps = parsed.protocol === 'https:';
+  if (!isHttps && parsed.protocol !== 'http:') {
+    throw new StoreError('INVALID_JOB_TARGET', 'Webhook target protocol must be http: or https:', 400);
+  }
+  const pinnedAddress = String(pinned?.pinnedAddress || '').trim().replace(/^\[|\]$/g, '');
+  const pinnedFamily = net.isIP(pinnedAddress);
+  if (pinnedFamily === 0) {
+    throw new StoreError('WEBHOOK_TARGET_BLOCKED', 'Webhook pinned IP address is invalid', 403);
+  }
+  const hostname = String(pinned?.hostname || normalizeWebhookHostname(parsed.hostname));
+  const hostHeader = String(pinned?.hostHeader || parsed.host);
+  const isLiteralIp = Boolean(pinned?.isLiteralIp ?? (net.isIP(hostname) !== 0));
+  const port = parsed.port ? Number(parsed.port) : (isHttps ? 443 : 80);
+  const requestPath = `${parsed.pathname}${parsed.search}`;
+  const bodyBuf = Buffer.isBuffer(body) ? body : Buffer.from(String(body ?? ''), 'utf8');
+  const outHeaders = normalizeOutboundHeaders(headers, hostHeader, bodyBuf);
+  const lookup = createPinnedLookup(pinnedAddress, pinnedFamily, hostname);
+
+  const reqOptions = {
+    protocol: parsed.protocol,
+    hostname: pinnedAddress,
+    port,
+    path: requestPath,
+    method,
+    headers: outHeaders,
+    family: pinnedFamily,
+    agent: false,
+    lookup,
+    ...(isHttps && !isLiteralIp ? { servername: hostname } : {}),
+  };
+
+  const makeRequest = requestImpl || (isHttps ? https.request : http.request);
+  const boundedTimeoutMs = Math.max(100, Math.min(60_000, Number(timeoutMs) || 10_000));
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finishResolve = (value) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      }
+    };
+    const finishReject = (err) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      }
+    };
+
+    let req;
+    try {
+      req = makeRequest(reqOptions, (res) => {
+        const status = Number(res.statusCode || 0);
+        // Enforce redirect: 'error' — never follow 3xx responses.
+        if (status >= 300 && status < 400) {
+          res.resume();
+          finishReject(
+            new StoreError('WEBHOOK_REDIRECT_BLOCKED', `Webhook redirect blocked (HTTP ${status})`, 403)
+          );
+          return;
+        }
+        res.resume();
+        res.on('error', finishReject);
+        res.on('aborted', () => {
+          finishReject(new StoreError('WEBHOOK_ABORTED', 'Webhook response stream aborted', 502));
+        });
+        res.on('end', () => {
+          finishResolve({
+            status,
+            ok: status >= 200 && status < 300,
+            redirect: 'error',
+            pinnedAddress,
+            pinnedFamily,
+            hostHeader,
+            servername: isHttps && !isLiteralIp ? hostname : undefined,
+          });
+        });
+      });
+    } catch (err) {
+      finishReject(err);
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      const err = new StoreError(
+        'WEBHOOK_TIMEOUT',
+        `Webhook request timed out after ${boundedTimeoutMs}ms`,
+        504
+      );
+      req.destroy(err);
+      finishReject(err);
+    }, boundedTimeoutMs);
+    if (typeof timer.unref === 'function') {
+      timer.unref();
+    }
+
+    req.on('error', finishReject);
+    if (bodyBuf.length > 0) {
+      req.write(bodyBuf);
+    }
+    req.end();
+  });
+}
+
+export async function dispatchPinnedWebhook(
+  target,
+  {
+    allowedHosts = [],
+    dnsLookup = null,
+    method = 'POST',
+    headers = {},
+    body = '',
+    timeoutMs = 10_000,
+    requestImpl = null,
+  } = {}
+) {
+  const pinned = await resolvePinnedWebhookTarget(target, { allowedHosts, dnsLookup });
+  return sendPinnedWebhookRequest(pinned, { method, headers, body, timeoutMs, requestImpl });
 }
 
 /**
@@ -320,12 +535,13 @@ export function resolveStorageBackend(env = process.env) {
 }
 
 export class AgentStateStore {
-  constructor({ dataDir, dbPath, webhookSecret = '', webhookAllowedHosts = [], dnsLookup = null }) {
+  constructor({ dataDir, dbPath, webhookSecret = '', webhookAllowedHosts = [], dnsLookup = null, webhookRequestImpl = null }) {
     this.dataDir = dataDir;
     this.dbPath = dbPath || path.join(this.dataDir, 'agent-hub.sqlite');
     this.webhookSecret = String(webhookSecret || '').trim();
     this.webhookAllowedHosts = parseWebhookAllowedHosts(webhookAllowedHosts);
     this.dnsLookup = typeof dnsLookup === 'function' ? dnsLookup : null;
+    this.webhookRequestImpl = typeof webhookRequestImpl === 'function' ? webhookRequestImpl : null;
     if (this.dbPath !== ':memory:') {
       fs.mkdirSync(path.dirname(this.dbPath), { recursive: true });
     }
@@ -915,22 +1131,20 @@ export class AgentStateStore {
           respStatus = out?.status ?? (ok ? 200 : 500);
           errMsg = ok ? null : String(out?.error || 'Executor failed');
         } else {
-          const safeTarget = await assertSafeWebhookTarget(row.target, {
-            allowedHosts: this.webhookAllowedHosts,
-            dnsLookup: this.dnsLookup,
-          });
           const bodyStr = JSON.stringify({ jobId: row.id, workspace: row.workspace, attempt, payload });
           const headers = { 'Content-Type': 'application/json' };
           const sig = this.signWebhookPayload(bodyStr);
           if (sig) {
             headers['X-Servant-Signature'] = sig;
           }
-          const resp = await fetch(safeTarget, {
+          const resp = await dispatchPinnedWebhook(row.target, {
+            allowedHosts: this.webhookAllowedHosts,
+            dnsLookup: this.dnsLookup,
             method: 'POST',
             headers,
             body: bodyStr,
-            redirect: 'error',
-            signal: AbortSignal.timeout(10_000),
+            timeoutMs: 10_000,
+            requestImpl: this.webhookRequestImpl,
           });
           respStatus = resp.status;
           ok = resp.ok;
