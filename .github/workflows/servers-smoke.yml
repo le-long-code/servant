@@ -1,0 +1,208 @@
+name: Servers Smoke
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "templates/**"
+      - "scripts/**"
+      - "docs/plugin-contract/**"
+      - "docs/mcp-contract/**"
+      - "docker-compose*.yml"
+      - ".github/workflows/servers-smoke.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "templates/**"
+      - "scripts/**"
+      - "docs/plugin-contract/**"
+      - "docs/mcp-contract/**"
+      - "docker-compose*.yml"
+      - ".github/workflows/servers-smoke.yml"
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: "Server variant to test (all, stdlib, production, or single variant id)"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - stdlib
+          - production
+          - node
+          - node-fastify
+          - python
+          - python-fastapi
+          - go
+          - go-fiber
+          - php
+          - php-frankenphp
+          - php-fpm-nginx
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  detect-changes:
+    name: Select Variants
+    runs-on: ubuntu-latest
+    outputs:
+      variants: ${{ steps.resolve.outputs.variants }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Detect modified paths
+        if: github.event_name != 'workflow_dispatch'
+        id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            shared:
+              - "scripts/**"
+              - "docs/plugin-contract/**"
+              - "docs/mcp-contract/**"
+              - "docker-compose*.yml"
+              - ".github/workflows/servers-smoke.yml"
+            node:
+              - "templates/node/**"
+            node-fastify:
+              - "templates/node-fastify/**"
+            python:
+              - "templates/python/**"
+            python-fastapi:
+              - "templates/python-fastapi/**"
+            go:
+              - "templates/go/**"
+            go-fiber:
+              - "templates/go-fiber/**"
+            php:
+              - "templates/php/**"
+            php-frankenphp:
+              - "templates/php-frankenphp/**"
+            php-fpm-nginx:
+              - "templates/php-fpm-nginx/**"
+
+      - name: Resolve variant matrix
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VARIANT: ${{ inputs.variant }}
+          SHARED_CHANGED: ${{ steps.filter.outputs.shared }}
+          CHANGES_JSON: ${{ steps.filter.outputs.changes }}
+        run: |
+          node -e '
+            const all = [
+              "node", "node-fastify",
+              "python", "python-fastapi",
+              "go", "go-fiber",
+              "php", "php-frankenphp", "php-fpm-nginx",
+            ];
+            const stdlib = ["node", "python", "go", "php"];
+            const prod = ["node-fastify", "python-fastapi", "go-fiber", "php-frankenphp", "php-fpm-nginx"];
+
+            let selected = [];
+            if (process.env.EVENT_NAME === "workflow_dispatch") {
+              const v = process.env.INPUT_VARIANT || "all";
+              if (v === "all") selected = all;
+              else if (v === "stdlib") selected = stdlib;
+              else if (v === "production") selected = prod;
+              else selected = [v];
+            } else if (process.env.SHARED_CHANGED === "true") {
+              selected = all;
+            } else {
+              const changed = JSON.parse(process.env.CHANGES_JSON || "[]");
+              selected = all.filter((v) => changed.includes(v));
+            }
+            process.stdout.write(`variants=${JSON.stringify(selected)}\n`);
+          ' >> "$GITHUB_OUTPUT"
+
+  smoke:
+    name: Smoke (${{ matrix.variant }})
+    needs: detect-changes
+    if: needs.detect-changes.outputs.variants != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJson(needs.detect-changes.outputs.variants) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and cache server image
+        if: matrix.variant != 'php-fpm-nginx'
+        uses: docker/build-push-action@v6
+        with:
+          context: ./templates/${{ matrix.variant }}
+          load: true
+          tags: |
+            servant-plugin-smoke-${{ matrix.variant }}:latest
+            servant-mcp-smoke-${{ matrix.variant }}:latest
+          cache-from: type=gha,scope=${{ matrix.variant }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.variant }}
+
+      - name: Generate ephemeral smoke tokens
+        run: |
+          ADMIN_TOKEN=$(openssl rand -hex 32)
+          MCP_TOKEN=$(openssl rand -hex 32)
+          echo "::add-mask::${ADMIN_TOKEN}"
+          echo "::add-mask::${MCP_TOKEN}"
+          echo "ADMIN_TOKEN=${ADMIN_TOKEN}" >> "$GITHUB_ENV"
+          echo "MCP_TOKEN=${MCP_TOKEN}" >> "$GITHUB_ENV"
+
+      - name: Run plugin lifecycle smoke suite (12 assertions)
+        env:
+          MODE: docker
+          LOG_DIR: ci-logs
+        run: |
+          chmod +x ./scripts/test-plugins.sh ./scripts/test-mcp.sh
+          ./scripts/test-plugins.sh "${{ matrix.variant }}"
+
+      - name: Run MCP smoke suite (16 assertions, 2 phases)
+        env:
+          MODE: docker
+          LOG_DIR: ci-logs
+        run: ./scripts/test-mcp.sh "${{ matrix.variant }}"
+
+      - name: Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-logs-${{ matrix.variant }}
+          path: ci-logs/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  smoke-summary:
+    name: Servers Smoke Summary
+    if: always()
+    needs: [detect-changes, smoke]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write rollup summary
+        env:
+          DETECT_RESULT: ${{ needs.detect-changes.result }}
+          SMOKE_RESULT: ${{ needs.smoke.result }}
+          VARIANTS: ${{ needs.detect-changes.outputs.variants }}
+        run: |
+          {
+            echo "## SERVANT Servers Smoke Rollup"
+            echo ""
+            echo "- **Selected variants:** \`${VARIANTS}\`"
+            echo "- **Path filter job:** \`${DETECT_RESULT}\`"
+            echo "- **Matrix smoke job:** \`${SMOKE_RESULT}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$DETECT_RESULT" = "failure" ] || [ "$SMOKE_RESULT" = "failure" ] || [ "$SMOKE_RESULT" = "cancelled" ]; then
+            echo "One or more server smoke checks failed or were cancelled." >&2
+            exit 1
+          fi

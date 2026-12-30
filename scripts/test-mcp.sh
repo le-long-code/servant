@@ -47,6 +47,12 @@ REMOTE_URLS="${REMOTE_URLS:-}"
 REMOTE_INSECURE="${REMOTE_INSECURE:-0}"
 SKIP_UNCONFIGURED="${SKIP_UNCONFIGURED:-0}"
 ONLY_UNCONFIGURED="${ONLY_UNCONFIGURED:-0}"
+LOG_DIR="${LOG_DIR:-}"
+SUMMARY_FILE="${SUMMARY_FILE:-${GITHUB_STEP_SUMMARY:-}}"
+
+if [ -n "${LOG_DIR}" ]; then
+  mkdir -p "${LOG_DIR}"
+fi
 
 if [ "${MODE}" != "remote" ]; then
   ADMIN_TOKEN="${ADMIN_TOKEN:-servant-admin-smoke-$(date +%s)-$$}"
@@ -148,6 +154,74 @@ cleanup() {
   done
 }
 trap cleanup EXIT
+
+dump_container_logs() {
+  local variant="$1"
+  local phase="$2"
+  local cid="$3"
+  local log_target=""
+  if [ -n "${LOG_DIR}" ]; then
+    log_target="${LOG_DIR}/${variant}-mcp-${phase}.log"
+  fi
+  echo "  --- Docker logs for ${variant} [mcp:${phase}] (${cid}) ---" >&2
+  if [ -n "${log_target}" ]; then
+    docker logs "${cid}" > "${log_target}" 2>&1 || true
+    tail -n 60 "${log_target}" >&2 || true
+  else
+    docker logs --tail 60 "${cid}" >&2 2>&1 || true
+  fi
+  echo "  --- End logs for ${variant} [mcp:${phase}] ---" >&2
+}
+
+dump_compose_logs() {
+  local variant="$1"
+  local phase="$2"
+  local proj="$3"
+  local base_f="$4"
+  local ov_f="$5"
+  local log_target=""
+  if [ -n "${LOG_DIR}" ]; then
+    log_target="${LOG_DIR}/${variant}-mcp-${phase}.log"
+  fi
+  echo "  --- Docker Compose logs for ${variant} [mcp:${phase}] (${proj}) ---" >&2
+  if [ -n "${log_target}" ]; then
+    docker compose -p "${proj}" -f "${base_f}" -f "${ov_f}" logs --no-color > "${log_target}" 2>&1 || true
+    tail -n 80 "${log_target}" >&2 || true
+  else
+    docker compose -p "${proj}" -f "${base_f}" -f "${ov_f}" logs --no-color --tail 80 >&2 2>&1 || true
+  fi
+  echo "  --- End Compose logs for ${variant} [mcp:${phase}] ---" >&2
+}
+
+write_summary_header() {
+  if [ -n "${SUMMARY_FILE}" ]; then
+    {
+      echo "### MCP Smoke Suite (\`mode=${MODE}\`, \`variant=${VARIANT}\`, \`protocol=${PROTOCOL_VERSION}\`)"
+      echo ""
+      echo "| Variant | Mode | Status | Details |"
+      echo "| --- | --- | --- | --- |"
+    } >> "${SUMMARY_FILE}"
+  fi
+}
+
+write_summary_row() {
+  local variant="$1"
+  local status="$2"
+  local details="$3"
+  if [ -n "${SUMMARY_FILE}" ]; then
+    printf "| \`%s\` | \`%s\` | %s | %s |\n" "${variant}" "${MODE}" "${status}" "${details}" >> "${SUMMARY_FILE}"
+  fi
+}
+
+write_summary_footer() {
+  if [ -n "${SUMMARY_FILE}" ]; then
+    {
+      echo ""
+      echo "**Totals:** ${PASSED} passed, ${SKIPPED} skipped, ${FAILED} failed."
+      echo ""
+    } >> "${SUMMARY_FILE}"
+  fi
+}
 
 fixture_for_variant() {
   case "$1" in
@@ -468,9 +542,22 @@ services:
       - "${port}:3000"
 EOF
     ACTIVE_COMPOSE_PROJECTS+=("${proj_u}|${base_compose}|${ov_u}")
-    docker compose -p "${proj_u}" -f "${base_compose}" -f "${ov_u}" up -d --build >/dev/null
-    wait_for_health "http://127.0.0.1:${port}" || { echo "  [FAIL] ${variant} failed /health (unconfigured)" >&2; return 1; }
-    run_unconfigured_check "${variant}" "http://127.0.0.1:${port}" "${work_dir}" || return 1
+    if ! docker compose -p "${proj_u}" -f "${base_compose}" -f "${ov_u}" up -d --build >/dev/null; then
+      dump_compose_logs "${variant}" "unconfigured" "${proj_u}" "${base_compose}" "${ov_u}"
+      docker compose -p "${proj_u}" -f "${base_compose}" -f "${ov_u}" down -v >/dev/null 2>&1 || true
+      return 1
+    fi
+    if ! wait_for_health "http://127.0.0.1:${port}"; then
+      echo "  [FAIL] ${variant} failed /health (unconfigured)" >&2
+      dump_compose_logs "${variant}" "unconfigured" "${proj_u}" "${base_compose}" "${ov_u}"
+      docker compose -p "${proj_u}" -f "${base_compose}" -f "${ov_u}" down -v >/dev/null 2>&1 || true
+      return 1
+    fi
+    if ! run_unconfigured_check "${variant}" "http://127.0.0.1:${port}" "${work_dir}"; then
+      dump_compose_logs "${variant}" "unconfigured" "${proj_u}" "${base_compose}" "${ov_u}"
+      docker compose -p "${proj_u}" -f "${base_compose}" -f "${ov_u}" down -v >/dev/null 2>&1 || true
+      return 1
+    fi
     docker compose -p "${proj_u}" -f "${base_compose}" -f "${ov_u}" down -v >/dev/null 2>&1 || true
 
     # Phase 2: Configured MCP_TOKEN -> full smoke
@@ -488,9 +575,22 @@ services:
       - "${port}:3000"
 EOF
     ACTIVE_COMPOSE_PROJECTS+=("${proj}|${base_compose}|${ov}")
-    docker compose -p "${proj}" -f "${base_compose}" -f "${ov}" up -d >/dev/null
-    wait_for_health "http://127.0.0.1:${port}" || { echo "  [FAIL] ${variant} failed /health" >&2; return 1; }
-    run_mcp_smoke "${variant}" "http://127.0.0.1:${port}" "${valid_zip}" "${work_dir}" || return 1
+    if ! docker compose -p "${proj}" -f "${base_compose}" -f "${ov}" up -d >/dev/null; then
+      dump_compose_logs "${variant}" "configured" "${proj}" "${base_compose}" "${ov}"
+      docker compose -p "${proj}" -f "${base_compose}" -f "${ov}" down -v >/dev/null 2>&1 || true
+      return 1
+    fi
+    if ! wait_for_health "http://127.0.0.1:${port}"; then
+      echo "  [FAIL] ${variant} failed /health" >&2
+      dump_compose_logs "${variant}" "configured" "${proj}" "${base_compose}" "${ov}"
+      docker compose -p "${proj}" -f "${base_compose}" -f "${ov}" down -v >/dev/null 2>&1 || true
+      return 1
+    fi
+    if ! run_mcp_smoke "${variant}" "http://127.0.0.1:${port}" "${valid_zip}" "${work_dir}"; then
+      dump_compose_logs "${variant}" "configured" "${proj}" "${base_compose}" "${ov}"
+      docker compose -p "${proj}" -f "${base_compose}" -f "${ov}" down -v >/dev/null 2>&1 || true
+      return 1
+    fi
     docker compose -p "${proj}" -f "${base_compose}" -f "${ov}" down -v >/dev/null 2>&1 || true
     return 0
   fi
@@ -514,8 +614,19 @@ EOF
     -v "${vol}:/app/data" \
     "${tag}")
   ACTIVE_CONTAINERS+=("${cid_u}")
-  wait_for_health "http://127.0.0.1:${port}" || { echo "  [FAIL] ${variant} failed /health (unconfigured)" >&2; return 1; }
-  run_unconfigured_check "${variant}" "http://127.0.0.1:${port}" "${work_dir}" || return 1
+  if ! wait_for_health "http://127.0.0.1:${port}"; then
+    echo "  [FAIL] ${variant} failed /health (unconfigured)" >&2
+    dump_container_logs "${variant}" "unconfigured" "${cid_u}"
+    docker rm -f "${cid_u}" >/dev/null 2>&1 || true
+    docker volume rm -f "${vol}" >/dev/null 2>&1 || true
+    return 1
+  fi
+  if ! run_unconfigured_check "${variant}" "http://127.0.0.1:${port}" "${work_dir}"; then
+    dump_container_logs "${variant}" "unconfigured" "${cid_u}"
+    docker rm -f "${cid_u}" >/dev/null 2>&1 || true
+    docker volume rm -f "${vol}" >/dev/null 2>&1 || true
+    return 1
+  fi
   docker rm -f "${cid_u}" >/dev/null 2>&1 || true
 
   # Phase 2: Configured MCP_TOKEN -> full smoke
@@ -530,8 +641,19 @@ EOF
     -v "${vol}:/app/data" \
     "${tag}")
   ACTIVE_CONTAINERS+=("${cid}")
-  wait_for_health "http://127.0.0.1:${port}" || { echo "  [FAIL] ${variant} failed /health" >&2; return 1; }
-  run_mcp_smoke "${variant}" "http://127.0.0.1:${port}" "${valid_zip}" "${work_dir}" || return 1
+  if ! wait_for_health "http://127.0.0.1:${port}"; then
+    echo "  [FAIL] ${variant} failed /health" >&2
+    dump_container_logs "${variant}" "configured" "${cid}"
+    docker rm -f "${cid}" >/dev/null 2>&1 || true
+    docker volume rm -f "${vol}" >/dev/null 2>&1 || true
+    return 1
+  fi
+  if ! run_mcp_smoke "${variant}" "http://127.0.0.1:${port}" "${valid_zip}" "${work_dir}"; then
+    dump_container_logs "${variant}" "configured" "${cid}"
+    docker rm -f "${cid}" >/dev/null 2>&1 || true
+    docker volume rm -f "${vol}" >/dev/null 2>&1 || true
+    return 1
+  fi
   docker rm -f "${cid}" >/dev/null 2>&1 || true
   docker volume rm -f "${vol}" >/dev/null 2>&1 || true
 }
@@ -678,6 +800,7 @@ echo "--------------------------------------------------------------------------
 PASSED=0
 SKIPPED=0
 FAILED=0
+write_summary_header
 
 for idx in "${!TARGETS[@]}"; do
   rt="${TARGETS[$idx]}"
@@ -689,9 +812,11 @@ for idx in "${!TARGETS[@]}"; do
   if [ "${MODE}" = "docker" ]; then
     if run_docker_variant "${rt}" "${port}" "${valid_zip}" "${work_dir}"; then
       printf "  [PASS] %-16s (docker, 16/16 assertions passed)\n" "${rt}"
+      write_summary_row "${rt}" "PASS" "16/16 assertions passed"
       PASSED=$((PASSED + 1))
     else
       printf "  [FAIL] %-16s (docker MCP smoke failed)\n" "${rt}" >&2
+      write_summary_row "${rt}" "FAIL" "Docker MCP smoke failed (see logs)"
       FAILED=$((FAILED + 1))
     fi
   elif [ "${MODE}" = "remote" ]; then
@@ -702,17 +827,22 @@ for idx in "${!TARGETS[@]}"; do
     if [ "${rc}" -eq 0 ]; then
       if [ "${ONLY_UNCONFIGURED}" = "1" ]; then
         printf "  [PASS] %-16s (remote, 503 unconfigured check passed)\n" "${rt}"
+        write_summary_row "${rt}" "PASS" "503 unconfigured check passed"
       elif [ "${SKIP_UNCONFIGURED}" = "1" ]; then
         printf "  [PASS] %-16s (remote, 15/15 configured assertions passed)\n" "${rt}"
+        write_summary_row "${rt}" "PASS" "15/15 configured assertions passed"
       else
         printf "  [PASS] %-16s (remote, 16/16 assertions passed)\n" "${rt}"
+        write_summary_row "${rt}" "PASS" "16/16 assertions passed"
       fi
       PASSED=$((PASSED + 1))
     elif [ "${rc}" -eq 2 ]; then
       printf "  [SKIP] %-16s (no remote URL configured; set REMOTE_BASE_DOMAIN, REMOTE_URLS, or REMOTE_URL_*)\n" "${rt}"
+      write_summary_row "${rt}" "SKIP" "No remote URL configured"
       SKIPPED=$((SKIPPED + 1))
     else
       printf "  [FAIL] %-16s (remote MCP smoke failed)\n" "${rt}" >&2
+      write_summary_row "${rt}" "FAIL" "Remote MCP smoke failed"
       FAILED=$((FAILED + 1))
     fi
   else
@@ -722,12 +852,15 @@ for idx in "${!TARGETS[@]}"; do
     set -e
     if [ "${rc}" -eq 0 ]; then
       printf "  [PASS] %-16s (host, 16/16 assertions passed)\n" "${rt}"
+      write_summary_row "${rt}" "PASS" "16/16 assertions passed"
       PASSED=$((PASSED + 1))
     elif [ "${rc}" -eq 2 ]; then
       printf "  [SKIP] %-16s (requires Docker / local toolchain; run MODE=docker ./scripts/test-mcp.sh %s)\n" "${rt}" "${rt}"
+      write_summary_row "${rt}" "SKIP" "Requires Docker / local toolchain"
       SKIPPED=$((SKIPPED + 1))
     else
       printf "  [FAIL] %-16s (host MCP smoke failed)\n" "${rt}" >&2
+      write_summary_row "${rt}" "FAIL" "Host MCP smoke failed"
       FAILED=$((FAILED + 1))
     fi
   fi
@@ -735,6 +868,7 @@ done
 
 echo "--------------------------------------------------------------------------------"
 echo "Summary: ${PASSED} passed, ${SKIPPED} skipped, ${FAILED} failed"
+write_summary_footer
 
 if [ "${FAILED}" -gt 0 ]; then
   exit 1

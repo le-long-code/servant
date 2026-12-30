@@ -1,0 +1,136 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  studio:
+    name: Studio Lint, Tests & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Studio dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Install template deps for plugin-sandbox tests
+        run: |
+          npm install --prefix templates/node --no-audit --no-fund
+          npm install --prefix templates/node-fastify --no-audit --no-fund
+
+      - name: Run Studio unit tests
+        run: npx --yes tsx --test lib/*.test.ts
+
+      - name: Lint Studio
+        run: npm run lint
+
+      - name: Build Studio
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: npm run build
+
+  agent-hub:
+    name: Agent Hub Tests (Node 22+)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run agent-hub test suite
+        run: node --test templates/agent-hub/agent-hub.test.mjs
+
+  pg-manager-node:
+    name: PG Manager Unit Tests (Node)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Node template dependency (fflate)
+        run: npm install --prefix templates/node --no-audit --no-fund
+
+      - name: Run pg-manager-node unit tests
+        run: node --test templates/plugins/pg-manager-node/pg-core.test.mjs
+
+  pg-manager-python:
+    name: PG Manager Unit Tests (Python)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Run pg-manager-python unit tests
+        run: python3 -m unittest templates/plugins/pg-manager-python/test_pg_core.py
+
+  pg-manager-go:
+    name: PG Manager Unit Tests (Go)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+
+      - name: Run pg-manager-go unit tests in isolated module
+        run: |
+          TMP_MOD=$(mktemp -d)
+          trap 'rm -rf "$TMP_MOD"' EXIT
+          cp templates/plugins/pg-manager-go/pg_core.go templates/plugins/pg-manager-go/pg_core_test.go "$TMP_MOD/"
+          cd "$TMP_MOD"
+          go mod init pg-manager-go-test
+          go test -v ./...
+
+  pg-manager-php:
+    name: PG Manager Unit Tests (PHP)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup PHP 8.4
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          coverage: none
+
+      - name: Run pg-manager-php unit tests
+        run: php templates/plugins/pg-manager-php/pg_core_test.php

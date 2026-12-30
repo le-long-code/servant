@@ -1,0 +1,160 @@
+name: Full-Stack Compose Smoke
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docker-compose.all.coolify.yml"
+      - "docker-compose.postgres.yml"
+      - "scripts/**"
+      - "templates/agent-hub/**"
+      - ".github/workflows/stack-smoke.yml"
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  all-servers-compose:
+    name: All-9-Servers Compose Stack
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate Compose syntax
+        env:
+          ADMIN_TOKEN: dummy-validation-token
+        run: docker compose -f docker-compose.all.coolify.yml config --quiet
+
+      - name: Generate ephemeral tokens
+        run: |
+          ADMIN_TOKEN=$(openssl rand -hex 32)
+          MCP_TOKEN=$(openssl rand -hex 32)
+          echo "::add-mask::${ADMIN_TOKEN}"
+          echo "::add-mask::${MCP_TOKEN}"
+          echo "ADMIN_TOKEN=${ADMIN_TOKEN}" >> "$GITHUB_ENV"
+          echo "MCP_TOKEN=${MCP_TOKEN}" >> "$GITHUB_ENV"
+
+      - name: Phase 1 — Fail-closed 503 check (MCP_TOKEN unset)
+        env:
+          MCP_TOKEN: ""
+          ALLOWED_ORIGIN: https://studio.example
+        run: |
+          docker compose -f docker-compose.all.coolify.yml up -d --build --wait
+          docker compose -f docker-compose.all.coolify.yml --profile test run --rm \
+            -e ONLY_UNCONFIGURED=1 \
+            -e SKIP_UNCONFIGURED=0 \
+            -e MCP_TOKEN="" \
+            servant-smoke-runner bash -euo pipefail -c './scripts/test-mcp.sh all'
+
+      - name: Phase 2 — Full configured plugin + MCP smoke (internal DNS)
+        env:
+          ALLOWED_ORIGIN: https://studio.example
+          SKIP_UNCONFIGURED: "1"
+        run: |
+          docker compose -f docker-compose.all.coolify.yml up -d --wait
+          docker compose -f docker-compose.all.coolify.yml --profile test run --rm \
+            -e SKIP_UNCONFIGURED=1 \
+            -e ONLY_UNCONFIGURED=0 \
+            servant-smoke-runner
+
+      - name: Collect Compose logs on failure
+        if: failure()
+        run: |
+          mkdir -p ci-logs
+          docker compose -f docker-compose.all.coolify.yml ps -a > ci-logs/compose-ps.txt 2>&1 || true
+          docker compose -f docker-compose.all.coolify.yml logs --no-color > ci-logs/compose-all.log 2>&1 || true
+          tail -n 120 ci-logs/compose-all.log >&2 || true
+
+      - name: Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stack-compose-logs
+          path: ci-logs/
+          retention-days: 14
+
+      - name: Teardown Compose stack
+        if: always()
+        run: docker compose -f docker-compose.all.coolify.yml --profile test down -v --remove-orphans || true
+
+  postgres-stack:
+    name: Shared PostgreSQL 17 Role Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Generate ephemeral PostgreSQL passwords
+        run: |
+          PG_SUPERUSER_PASSWORD=$(openssl rand -hex 24)
+          PG_RO_PASSWORD=$(openssl rand -hex 24)
+          PG_RW_PASSWORD=$(openssl rand -hex 24)
+          PG_ADMIN_PASSWORD=$(openssl rand -hex 24)
+          for s in "$PG_SUPERUSER_PASSWORD" "$PG_RO_PASSWORD" "$PG_RW_PASSWORD" "$PG_ADMIN_PASSWORD"; do
+            echo "::add-mask::${s}"
+          done
+          {
+            echo "PG_SUPERUSER_PASSWORD=${PG_SUPERUSER_PASSWORD}"
+            echo "PG_RO_PASSWORD=${PG_RO_PASSWORD}"
+            echo "PG_RW_PASSWORD=${PG_RW_PASSWORD}"
+            echo "PG_ADMIN_PASSWORD=${PG_ADMIN_PASSWORD}"
+          } >> "$GITHUB_ENV"
+
+      - name: Boot PostgreSQL 17 and verify 3-tier bootstrap
+        run: |
+          docker compose -f docker-compose.postgres.yml config --quiet
+          docker compose -f docker-compose.postgres.yml up -d --wait
+          docker compose -f docker-compose.postgres.yml exec -T servant-postgres \
+            psql -U postgres -d servant -v ON_ERROR_STOP=1 -c \
+            "SELECT rolname FROM pg_roles WHERE rolname IN ('servant_ro','servant_rw','servant_admin') ORDER BY rolname;"
+          docker compose -f docker-compose.postgres.yml exec -T servant-postgres \
+            psql -U postgres -d servant -v ON_ERROR_STOP=1 -c \
+            "SELECT count(*) AS seeded_items FROM bench.items;"
+          if docker compose -f docker-compose.postgres.yml exec -T servant-postgres \
+            env PGPASSWORD="${PG_RO_PASSWORD}" psql -U servant_ro -d servant -v ON_ERROR_STOP=1 -c \
+            "INSERT INTO bench.items (slug, title) VALUES ('ro-denied', 'should fail');" >/dev/null 2>&1; then
+            echo "ERROR: servant_ro was unexpectedly allowed to INSERT into bench.items" >&2
+            exit 1
+          fi
+          echo "Verified 3-tier roles, seeded bench.items, and read-only isolation."
+
+      - name: Teardown PostgreSQL stack
+        if: always()
+        run: docker compose -f docker-compose.postgres.yml down -v || true
+
+  agent-hub-container:
+    name: Agent Hub Container Smoke
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build and verify agent-hub fail-closed container
+        run: |
+          docker build -t servant-agent-hub-smoke ./templates/agent-hub
+          cid=$(docker run -d --rm -p 3100:3100 -e MCP_TOKEN="" servant-agent-hub-smoke)
+          trap 'docker logs --tail 40 "$cid" >&2 || true; docker stop "$cid" >/dev/null 2>&1 || true' EXIT
+          for _ in $(seq 1 40); do
+            if curl -sf http://127.0.0.1:3100/health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.25
+          done
+          curl -sf http://127.0.0.1:3100/health | grep -q '"healthy"'
+          code=$(curl -sS -o /tmp/ah-resp.json -w "%{http_code}" -X POST \
+            -H "Content-Type: application/json" \
+            -d '{"jsonrpc":"2.0","id":1,"method":"ping"}' \
+            http://127.0.0.1:3100/mcp)
+          echo "POST /mcp (unconfigured) -> HTTP ${code}: $(cat /tmp/ah-resp.json)"
+          test "$code" = "503"
+          grep -q "MCP_TOKEN_UNCONFIGURED" /tmp/ah-resp.json
+          trap - EXIT
+          docker stop "$cid" >/dev/null 2>&1 || true

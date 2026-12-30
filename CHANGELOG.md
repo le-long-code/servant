@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.2.0] - 2026-12-30
+
+### Added & Changed
+- **GitHub Actions CI/CD & Automated Multi-Server Testing (`docs/GITHUB_ACTIONS_TESTING_PLAN.md`)**:
+  - **5 Focused Workflows + Dependabot**: Added `.github/workflows/ci.yml` (Studio, `agent-hub`, and all 4 `pg-manager` unit suites), `servers-smoke.yml` (path-filtered 9-variant Docker smoke matrix with Buildx GHA layer caching and stable `smoke-summary` rollup check), `stack-smoke.yml` (2-phase `docker-compose.all.coolify.yml`, `docker-compose.postgres.yml` 3-tier role verification, and `agent-hub` fail-closed container smoke), `remote-coolify-smoke.yml` (`workflow_dispatch` / `repository_dispatch` targeting protected `staging` Environment), `benchmarks.yml` (weekly container benchmarks), and `.github/dependabot.yml`.
+  - **CI-Ready Test & Benchmark Scripts**: Updated `scripts/test-plugins.sh` and `scripts/test-mcp.sh` with pre-teardown Docker/Compose failure log dumps, optional `LOG_DIR` persistence, and automatic Markdown `$GITHUB_STEP_SUMMARY` / `SUMMARY_FILE` tables. Upgraded `scripts/benchmark.sh` to measure `php-fpm-nginx` Compose latency/RSS/image size alongside the other 8 variants and export `BENCH_OUTPUT_JSON` + Markdown summaries.
+  - **Documentation Refresh**: Updated `README.md` (status badges + CI section), `CONTRIBUTING.md`, `docs/COOLIFY_ALL_SERVERS_TESTING.md`, `docs/BENCHMARKING.md`, `lib/docs-catalog.ts` (Studio Docs Chapter 05), and `app/api/docs/route.ts`.
+
 ## [3.1.0] - 2026-12-29
 
 ### Added & Changed

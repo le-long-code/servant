@@ -1,0 +1,102 @@
+name: Remote Coolify Smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: "Verification phase to run against Coolify staging"
+        required: true
+        default: "configured"
+        type: choice
+        options:
+          - configured
+          - unconfigured
+          - both
+      variant:
+        description: "Server variant to verify"
+        required: false
+        default: "all"
+        type: string
+  repository_dispatch:
+    types: [coolify-deploy]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: remote-coolify-smoke-staging
+  cancel-in-progress: false
+
+jobs:
+  remote-smoke:
+    name: Verify Live Coolify Endpoints
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve dispatch options
+        id: opts
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_PHASE: ${{ inputs.phase }}
+          INPUT_VARIANT: ${{ inputs.variant }}
+          PAYLOAD_PHASE: ${{ github.event.client_payload.phase }}
+          PAYLOAD_VARIANT: ${{ github.event.client_payload.variant }}
+        run: |
+          if [ "$EVENT_NAME" = "repository_dispatch" ]; then
+            PHASE="${PAYLOAD_PHASE:-configured}"
+            VARIANT="${PAYLOAD_VARIANT:-all}"
+          else
+            PHASE="${INPUT_PHASE:-configured}"
+            VARIANT="${INPUT_VARIANT:-all}"
+          fi
+          echo "phase=${PHASE}" >> "$GITHUB_OUTPUT"
+          echo "variant=${VARIANT}" >> "$GITHUB_OUTPUT"
+
+      - name: Run remote fail-closed check (MCP_TOKEN unset)
+        if: steps.opts.outputs.phase == 'unconfigured' || steps.opts.outputs.phase == 'both'
+        env:
+          MODE: remote
+          ONLY_UNCONFIGURED: "1"
+          REMOTE_BASE_DOMAIN: ${{ vars.REMOTE_BASE_DOMAIN }}
+          REMOTE_URLS: ${{ vars.REMOTE_URLS }}
+          ALLOWED_ORIGIN: ${{ vars.ALLOWED_ORIGIN }}
+          LOG_DIR: ci-logs
+        run: |
+          if [ -z "$REMOTE_BASE_DOMAIN" ] && [ -z "$REMOTE_URLS" ]; then
+            echo "Configure REMOTE_BASE_DOMAIN or REMOTE_URLS in the GitHub 'staging' environment." >&2
+            exit 1
+          fi
+          chmod +x ./scripts/test-mcp.sh
+          ./scripts/test-mcp.sh "${{ steps.opts.outputs.variant }}"
+
+      - name: Run remote configured plugin + MCP suites
+        if: steps.opts.outputs.phase == 'configured' || steps.opts.outputs.phase == 'both'
+        env:
+          MODE: remote
+          SKIP_UNCONFIGURED: "1"
+          REMOTE_BASE_DOMAIN: ${{ vars.REMOTE_BASE_DOMAIN }}
+          REMOTE_URLS: ${{ vars.REMOTE_URLS }}
+          ADMIN_TOKEN: ${{ secrets.ADMIN_TOKEN }}
+          MCP_TOKEN: ${{ secrets.MCP_TOKEN }}
+          ALLOWED_ORIGIN: ${{ vars.ALLOWED_ORIGIN }}
+          LOG_DIR: ci-logs
+        run: |
+          if [ -z "$REMOTE_BASE_DOMAIN" ] && [ -z "$REMOTE_URLS" ]; then
+            echo "Configure REMOTE_BASE_DOMAIN or REMOTE_URLS in the GitHub 'staging' environment." >&2
+            exit 1
+          fi
+          chmod +x ./scripts/test-plugins.sh ./scripts/test-mcp.sh
+          ./scripts/test-plugins.sh "${{ steps.opts.outputs.variant }}"
+          ./scripts/test-mcp.sh "${{ steps.opts.outputs.variant }}"
+
+      - name: Upload remote logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: remote-coolify-smoke-logs
+          path: ci-logs/
+          if-no-files-found: ignore
+          retention-days: 14

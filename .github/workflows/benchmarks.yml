@@ -1,0 +1,48 @@
+name: Container Benchmarks
+
+on:
+  schedule:
+    - cron: "0 4 * * 0"
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: "Variant scope to benchmark"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - stdlib
+          - production
+      requests:
+        description: "Warm requests per variant"
+        required: false
+        default: "200"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    name: Benchmark Containers
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run container benchmark suite
+        env:
+          VARIANT: ${{ inputs.variant || 'all' }}
+          REQUESTS: ${{ inputs.requests || '200' }}
+          BENCH_OUTPUT_JSON: benchmark-results.json
+        run: |
+          chmod +x ./scripts/benchmark.sh
+          ./scripts/benchmark.sh
+
+      - name: Upload benchmark JSON artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: container-benchmark-results
+          path: benchmark-results.json
+          retention-days: 30

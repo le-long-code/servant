@@ -27,6 +27,12 @@ REMOTE_BASE_DOMAIN="${REMOTE_BASE_DOMAIN:-}"
 REMOTE_SCHEME="${REMOTE_SCHEME:-https}"
 REMOTE_URLS="${REMOTE_URLS:-}"
 REMOTE_INSECURE="${REMOTE_INSECURE:-0}"
+LOG_DIR="${LOG_DIR:-}"
+SUMMARY_FILE="${SUMMARY_FILE:-${GITHUB_STEP_SUMMARY:-}}"
+
+if [ -n "${LOG_DIR}" ]; then
+  mkdir -p "${LOG_DIR}"
+fi
 
 if [ "${MODE}" != "remote" ] && [ -z "${ADMIN_TOKEN}" ]; then
   ADMIN_TOKEN="servant-smoke-$(date +%s)-$$"
@@ -131,6 +137,72 @@ cleanup() {
   done
 }
 trap cleanup EXIT
+
+dump_container_logs() {
+  local variant="$1"
+  local cid="$2"
+  local log_target=""
+  if [ -n "${LOG_DIR}" ]; then
+    log_target="${LOG_DIR}/${variant}-plugins.log"
+  fi
+  echo "  --- Docker logs for ${variant} (${cid}) ---" >&2
+  if [ -n "${log_target}" ]; then
+    docker logs "${cid}" > "${log_target}" 2>&1 || true
+    tail -n 60 "${log_target}" >&2 || true
+  else
+    docker logs --tail 60 "${cid}" >&2 2>&1 || true
+  fi
+  echo "  --- End logs for ${variant} ---" >&2
+}
+
+dump_compose_logs() {
+  local variant="$1"
+  local proj="$2"
+  local base_f="$3"
+  local ov_f="$4"
+  local log_target=""
+  if [ -n "${LOG_DIR}" ]; then
+    log_target="${LOG_DIR}/${variant}-plugins.log"
+  fi
+  echo "  --- Docker Compose logs for ${variant} (${proj}) ---" >&2
+  if [ -n "${log_target}" ]; then
+    docker compose -p "${proj}" -f "${base_f}" -f "${ov_f}" logs --no-color > "${log_target}" 2>&1 || true
+    tail -n 80 "${log_target}" >&2 || true
+  else
+    docker compose -p "${proj}" -f "${base_f}" -f "${ov_f}" logs --no-color --tail 80 >&2 2>&1 || true
+  fi
+  echo "  --- End Compose logs for ${variant} ---" >&2
+}
+
+write_summary_header() {
+  if [ -n "${SUMMARY_FILE}" ]; then
+    {
+      echo "### Plugin Lifecycle Smoke Suite (\`mode=${MODE}\`, \`variant=${VARIANT}\`)"
+      echo ""
+      echo "| Variant | Mode | Status | Details |"
+      echo "| --- | --- | --- | --- |"
+    } >> "${SUMMARY_FILE}"
+  fi
+}
+
+write_summary_row() {
+  local variant="$1"
+  local status="$2"
+  local details="$3"
+  if [ -n "${SUMMARY_FILE}" ]; then
+    printf "| \`%s\` | \`%s\` | %s | %s |\n" "${variant}" "${MODE}" "${status}" "${details}" >> "${SUMMARY_FILE}"
+  fi
+}
+
+write_summary_footer() {
+  if [ -n "${SUMMARY_FILE}" ]; then
+    {
+      echo ""
+      echo "**Totals:** ${PASSED} passed, ${SKIPPED} skipped, ${FAILED} failed."
+      echo ""
+    } >> "${SUMMARY_FILE}"
+  fi
+}
 
 fixture_for_variant() {
   case "$1" in
@@ -347,12 +419,22 @@ services:
       - "${port}:3000"
 EOF
     ACTIVE_COMPOSE_PROJECTS+=("${proj}|${base_compose}|${override_compose}")
-    docker compose -p "${proj}" -f "${base_compose}" -f "${override_compose}" up -d --build >/dev/null
-    if ! wait_for_health "http://127.0.0.1:${port}"; then
-      echo "  [FAIL] ${variant} failed /health check" >&2
+    if ! docker compose -p "${proj}" -f "${base_compose}" -f "${override_compose}" up -d --build >/dev/null; then
+      dump_compose_logs "${variant}" "${proj}" "${base_compose}" "${override_compose}"
+      docker compose -p "${proj}" -f "${base_compose}" -f "${override_compose}" down -v >/dev/null 2>&1 || true
       return 1
     fi
-    run_http_smoke "${variant}" "http://127.0.0.1:${port}" "${valid_zip}" "${work_dir}"
+    if ! wait_for_health "http://127.0.0.1:${port}"; then
+      echo "  [FAIL] ${variant} failed /health check" >&2
+      dump_compose_logs "${variant}" "${proj}" "${base_compose}" "${override_compose}"
+      docker compose -p "${proj}" -f "${base_compose}" -f "${override_compose}" down -v >/dev/null 2>&1 || true
+      return 1
+    fi
+    if ! run_http_smoke "${variant}" "http://127.0.0.1:${port}" "${valid_zip}" "${work_dir}"; then
+      dump_compose_logs "${variant}" "${proj}" "${base_compose}" "${override_compose}"
+      docker compose -p "${proj}" -f "${base_compose}" -f "${override_compose}" down -v >/dev/null 2>&1 || true
+      return 1
+    fi
     docker compose -p "${proj}" -f "${base_compose}" -f "${override_compose}" down -v >/dev/null 2>&1 || true
     return 0
   fi
@@ -377,10 +459,18 @@ EOF
 
   if ! wait_for_health "http://127.0.0.1:${port}"; then
     echo "  [FAIL] ${variant} container failed /health check" >&2
+    dump_container_logs "${variant}" "${cid}"
+    docker rm -f "${cid}" >/dev/null 2>&1 || true
+    docker volume rm -f "${vol}" >/dev/null 2>&1 || true
     return 1
   fi
 
-  run_http_smoke "${variant}" "http://127.0.0.1:${port}" "${valid_zip}" "${work_dir}"
+  if ! run_http_smoke "${variant}" "http://127.0.0.1:${port}" "${valid_zip}" "${work_dir}"; then
+    dump_container_logs "${variant}" "${cid}"
+    docker rm -f "${cid}" >/dev/null 2>&1 || true
+    docker volume rm -f "${vol}" >/dev/null 2>&1 || true
+    return 1
+  fi
 
   docker rm -f "${cid}" >/dev/null 2>&1 || true
   docker volume rm -f "${vol}" >/dev/null 2>&1 || true
@@ -498,6 +588,7 @@ echo "--------------------------------------------------------------------------
 PASSED=0
 SKIPPED=0
 FAILED=0
+write_summary_header
 
 for idx in "${!TARGETS[@]}"; do
   rt="${TARGETS[$idx]}"
@@ -509,9 +600,11 @@ for idx in "${!TARGETS[@]}"; do
   if [ "${MODE}" = "docker" ]; then
     if run_docker_variant "${rt}" "${port}" "${valid_zip}" "${work_dir}"; then
       printf "  [PASS] %-16s (docker, 12/12 assertions passed)\n" "${rt}"
+      write_summary_row "${rt}" "PASS" "12/12 assertions passed"
       PASSED=$((PASSED + 1))
     else
       printf "  [FAIL] %-16s (docker smoke failed)\n" "${rt}" >&2
+      write_summary_row "${rt}" "FAIL" "Docker smoke failed (see logs)"
       FAILED=$((FAILED + 1))
     fi
   elif [ "${MODE}" = "remote" ]; then
@@ -521,12 +614,15 @@ for idx in "${!TARGETS[@]}"; do
     set -e
     if [ "${rc}" -eq 0 ]; then
       printf "  [PASS] %-16s (remote, 12/12 assertions passed)\n" "${rt}"
+      write_summary_row "${rt}" "PASS" "12/12 assertions passed"
       PASSED=$((PASSED + 1))
     elif [ "${rc}" -eq 2 ]; then
       printf "  [SKIP] %-16s (no remote URL configured; set REMOTE_BASE_DOMAIN, REMOTE_URLS, or REMOTE_URL_*)\n" "${rt}"
+      write_summary_row "${rt}" "SKIP" "No remote URL configured"
       SKIPPED=$((SKIPPED + 1))
     else
       printf "  [FAIL] %-16s (remote smoke failed)\n" "${rt}" >&2
+      write_summary_row "${rt}" "FAIL" "Remote smoke failed"
       FAILED=$((FAILED + 1))
     fi
   else
@@ -536,12 +632,15 @@ for idx in "${!TARGETS[@]}"; do
     set -e
     if [ "${rc}" -eq 0 ]; then
       printf "  [PASS] %-16s (host, 12/12 assertions passed)\n" "${rt}"
+      write_summary_row "${rt}" "PASS" "12/12 assertions passed"
       PASSED=$((PASSED + 1))
     elif [ "${rc}" -eq 2 ]; then
       printf "  [SKIP] %-16s (requires Docker / local toolchain; run MODE=docker ./scripts/test-plugins.sh %s)\n" "${rt}" "${rt}"
+      write_summary_row "${rt}" "SKIP" "Requires Docker / local toolchain"
       SKIPPED=$((SKIPPED + 1))
     else
       printf "  [FAIL] %-16s (host smoke failed)\n" "${rt}" >&2
+      write_summary_row "${rt}" "FAIL" "Host smoke failed"
       FAILED=$((FAILED + 1))
     fi
   fi
@@ -549,6 +648,7 @@ done
 
 echo "--------------------------------------------------------------------------------"
 echo "Summary: ${PASSED} passed, ${SKIPPED} skipped, ${FAILED} failed"
+write_summary_footer
 
 if [ "${FAILED}" -gt 0 ]; then
   exit 1

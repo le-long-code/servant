@@ -89,6 +89,16 @@ ADMIN_TOKEN="$ADMIN_TOKEN" MCP_TOKEN="$MCP_TOKEN" \
 - **Volume persistence across restart**: Upload & activate `audit-webhook` on one runtime, restart that container in Coolify, then confirm both `GET /p/audit-webhook/status` (`200`) and MCP `tools/list` (`plugin_audit_webhook_status`) remain active from `/app/data`.
 - **Clean teardown**: Both remote smoke scripts run best-effort deactivate + uninstall cleanup if an assertion fails mid-flight; stop or IP-restrict the test stack in Coolify once verification finishes.
 
+## Automated Verification via GitHub Actions
+
+Use GitHub Actions alongside Coolify to get continuous test coverage without leaving a test VPS running 24/7:
+
+- **PR / push (`servers-smoke.yml` & `stack-smoke.yml`)**: Automatically runs all 9 server templates in Docker mode (`MODE=docker`) and validates `docker-compose.all.coolify.yml` in both unconfigured (`503`) and configured phases via `servant-smoke-runner` using ephemeral tokens.
+- **Post-deploy Coolify webhook (`remote-coolify-smoke.yml`)**: Trigger a `repository_dispatch` (`event_type: "coolify-deploy"`) from Coolify after each deploy to execute `MODE=remote` against your real HTTPS/Traefik endpoints using the protected GitHub `staging` Environment.
+- **Results & logs**: Pass/fail tables append automatically to `$GITHUB_STEP_SUMMARY`, and failing container/Compose logs are saved under `LOG_DIR` and uploaded as GitHub Actions artifacts (`actions/upload-artifact`).
+
+See [`docs/GITHUB_ACTIONS_TESTING_PLAN.md`](./GITHUB_ACTIONS_TESTING_PLAN.md) for the full setup checklist.
+
 ## Troubleshooting
 
 - **`401` on `php-fpm-nginx` when Bearer header is sent**: Confirm `templates/php-fpm-nginx/nginx.conf` forwards `HTTP_AUTHORIZATION` via `fastcgi_param` and that Traefik is not stripping `Authorization`.

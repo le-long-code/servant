@@ -1,5 +1,8 @@
 # SERVANT — SERvers for Agent Native Teams
 
+[![CI](https://github.com/le-long-code/servant/actions/workflows/ci.yml/badge.svg)](https://github.com/le-long-code/servant/actions/workflows/ci.yml)
+[![Servers Smoke](https://github.com/le-long-code/servant/actions/workflows/servers-smoke.yml/badge.svg)](https://github.com/le-long-code/servant/actions/workflows/servers-smoke.yml)
+
 > Multi-language server templates (Stdlib & Production frameworks), Coolify `docker-compose` deployment configurations, and container benchmark suite for Node.js, Python, Go, and PHP.
 
 SERVANT helps engineering teams and autonomous AI agents scaffold, inspect, benchmark, and deploy ultra-minimal JSON API servers—and compare them side-by-side against production frameworks—across Coolify and serverless hosting tiers.
@@ -91,8 +94,14 @@ python3 -m unittest templates/plugins/pg-manager-python/test_pg_core.py
 ./scripts/bench-postgres.sh
 ```
 
+### 6. Automated CI/CD with GitHub Actions
+
+Five workflows under `.github/workflows/` automatically test all 9 server templates, `templates/agent-hub`, all 4 `pg-manager` plugins, `docker-compose.all.coolify.yml`, `docker-compose.postgres.yml`, and weekly container benchmarks (`$GITHUB_STEP_SUMMARY` tables + failure log artifacts). See [GitHub Actions Testing Plan & Guide](./docs/GITHUB_ACTIONS_TESTING_PLAN.md) for setup, Branch Protection rules, and Coolify post-deploy webhook dispatch.
+
 ## Documentation Index
 
+- [GitHub Actions Testing Plan & Automation Guide](./docs/GITHUB_ACTIONS_TESTING_PLAN.md)
+- [Coolify All-Servers Testing Guide](./docs/COOLIFY_ALL_SERVERS_TESTING.md)
 - [V3.0 Language & Architecture Guide (Companion vs. Embedded vs. Plugins)](./docs/V3_LANGUAGE_AND_ARCHITECTURE_GUIDE.md)
 - [V3.0 Agent Companion Service Plan (`templates/agent-hub`)](./docs/AGENT_HUB_V3_PLAN.md)
 - [MCP Ecosystem Specification (V2.5 & V3.0 Companion)](./docs/MCP_ECOSYSTEM.md)

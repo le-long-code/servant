@@ -648,9 +648,9 @@ ADMIN_TOKEN="$ADMIN_TOKEN" MCP_TOKEN="$MCP_TOKEN" \\
     title: 'Benchmarking Methodology & Regression Gates',
     shortTitle: 'Benchmarking & CI',
     audience: 'Performance & Release Engineers',
-    updatedAt: 'Dec 2026 · V1.2+',
+    updatedAt: 'Dec 2026 · V3.2 CI/CD',
     summary:
-      'How SERVANT measures code size, image footprint, RSS memory, and latency—plus Cloud SQL history, >10% regression pinning, and GitHub PR Markdown exports.',
+      'How SERVANT measures code size, image footprint, RSS memory, and latency—plus Cloud SQL history, >10% regression pinning, GitHub Actions automation, and PR Markdown exports.',
     keywords: [
       'benchmark',
       'latency',
@@ -662,6 +662,10 @@ ADMIN_TOKEN="$ADMIN_TOKEN" MCP_TOKEN="$MCP_TOKEN" \\
       'markdown',
       'pr',
       'cloud sql',
+      'github actions',
+      'ci',
+      'smoke',
+      'dependabot',
     ],
     sections: [
       {
@@ -671,7 +675,7 @@ ADMIN_TOKEN="$ADMIN_TOKEN" MCP_TOKEN="$MCP_TOKEN" \\
           'SERVANT tracks entry source footprint (LOC & UTF-8 bytes), Docker image size (MB), process Resident Set Size (`VmRSS`), and warm JSON response latency (`p50`, `p95`, req/s).',
         paragraphs: [
           'Inside hosted Studio sandboxes without a Docker socket, clicking "Run Live Host Probe" spawns ephemeral `node` and `python3` child processes on `127.0.0.1`, runs warmup requests, executes 40 timed HTTP `GET /` probes, and reads Linux `/proc/<pid>/status` `VmRSS`.',
-          'Runtimes absent from the Studio host (`go`, `php`, and framework stacks) show calibrated Docker Reference metrics until measured directly with `./scripts/benchmark.sh`.',
+          'Runtimes absent from the Studio host (`go`, `php`, and framework stacks) show calibrated Docker Reference metrics until measured directly with `./scripts/benchmark.sh` (which now covers all 9 variants including `php-fpm-nginx` Compose and exports `BENCH_OUTPUT_JSON`).',
         ],
       },
       {
@@ -690,6 +694,27 @@ ADMIN_TOKEN="$ADMIN_TOKEN" MCP_TOKEN="$MCP_TOKEN" \\
             ['improved', 'p50DeltaPct <= -5.0% OR rssDeltaPct <= -5.0% (without regression)', 'Highlights measurable optimization'],
             ['nominal', 'Within [-5.0%, +10.0%] bounds', 'Safe to promote'],
             ['unbaselined', 'No pinned baseline for variantId', 'Pin a baseline in Benchmark Lab'],
+          ],
+        },
+      },
+      {
+        id: 'github-actions-ci',
+        title: 'Automated Testing with GitHub Actions',
+        summary:
+          'Five focused workflows under `.github/workflows/` test Studio, `agent-hub`, all 4 `pg-manager` plugins, all 9 server containers, full-stack Compose, and Coolify post-deploy endpoints.',
+        paragraphs: [
+          'PR checks use ephemeral `openssl rand -hex 32` tokens with `permissions: contents: read` so fork PRs require zero secrets. Live Coolify verification (`remote-coolify-smoke.yml`) is isolated to a protected `staging` GitHub Environment and triggered manually or via Coolify `repository_dispatch` webhooks.',
+          'Both smoke scripts and `scripts/benchmark.sh` append Markdown tables to `$GITHUB_STEP_SUMMARY` automatically and dump container/Compose logs on failure before teardown.',
+        ],
+        table: {
+          caption: 'GitHub Actions workflows in le-long-code/servant',
+          headers: ['Workflow', 'Trigger', 'Scope'],
+          rows: [
+            ['ci.yml', 'PR & push', 'Studio lint/tests/build, agent-hub, 4 pg-manager unit suites'],
+            ['servers-smoke.yml', 'PR & push (path-filtered)', '9-variant parallel Docker matrix with Buildx GHA cache'],
+            ['stack-smoke.yml', 'main, nightly, manual', '2-phase all-servers Compose, Postgres 17 roles, agent-hub container'],
+            ['remote-coolify-smoke.yml', 'dispatch / webhook', 'MODE=remote HTTPS/Traefik verification (staging Environment)'],
+            ['benchmarks.yml', 'Weekly & manual', 'scripts/benchmark.sh (all 9 variants) -> JSON artifact'],
           ],
         },
       },
