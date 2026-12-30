@@ -3,22 +3,8 @@ name: Servers Smoke
 on:
   push:
     branches: [main]
-    paths:
-      - "templates/**"
-      - "scripts/**"
-      - "docs/plugin-contract/**"
-      - "docs/mcp-contract/**"
-      - "docker-compose*.yml"
-      - ".github/workflows/servers-smoke.yml"
   pull_request:
     branches: [main]
-    paths:
-      - "templates/**"
-      - "scripts/**"
-      - "docs/plugin-contract/**"
-      - "docs/mcp-contract/**"
-      - "docker-compose*.yml"
-      - ".github/workflows/servers-smoke.yml"
   workflow_dispatch:
     inputs:
       variant:
