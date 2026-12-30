@@ -1091,7 +1091,6 @@ if (function_exists('frankenphp_handle_request')) {
         content: `FROM dunglas/frankenphp:1-php8.6-alpine
 
 WORKDIR /app
-RUN install-php-extensions opcache
 COPY Caddyfile /etc/caddy/Caddyfile
 COPY index.php /app/index.php
 
@@ -1193,11 +1192,17 @@ echo json_encode(
     server_name _;
     root /app;
 
+    # Re-resolve Docker service DNS so recreating php-fpm never leaves a stale IP.
+    resolver 127.0.0.11 valid=5s ipv6=off;
+    resolver_timeout 2s;
+
     location / {
         include fastcgi_params;
         fastcgi_param SCRIPT_FILENAME /app/index.php;
         fastcgi_param REQUEST_URI $request_uri;
-        fastcgi_pass php-fpm:9000;
+        fastcgi_connect_timeout 2s;
+        set $php_fpm_upstream php-fpm:9000;
+        fastcgi_pass $php_fpm_upstream;
     }
 }
 `,
@@ -1209,7 +1214,7 @@ echo json_encode(
         content: `FROM php:8.6-fpm-alpine
 
 WORKDIR /app
-RUN docker-php-ext-install opcache
+RUN printf "[www]\nclear_env = no\n" > /usr/local/etc/php-fpm.d/zz-servant.conf
 COPY index.php /app/index.php
 
 EXPOSE 9000

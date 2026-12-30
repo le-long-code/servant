@@ -66,6 +66,7 @@ test('STUDIO_API_ENDPOINTS documents every Next.js API family', () => {
   for (const expected of [
     '/api/benchmark',
     '/api/history',
+    '/api/history/ingest',
     '/api/baselines',
     '/api/coolify/webhooks',
     '/api/coolify/deploy',

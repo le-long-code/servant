@@ -59,7 +59,7 @@ export interface DocChapterSearchResult {
 export interface StudioApiEndpointDoc {
   method: 'GET' | 'POST' | 'DELETE';
   path: string;
-  auth: 'Public' | 'Firebase Bearer';
+  auth: 'Public' | 'Firebase Bearer' | 'Ingest Bearer';
   purpose: string;
   requestOrQuery: string;
 }
@@ -175,6 +175,13 @@ export const STUDIO_API_ENDPOINTS: StudioApiEndpointDoc[] = [
     auth: 'Firebase Bearer',
     purpose: 'Evaluates samples against pinned baselines (>10% regression threshold), saves run, and returns PR Markdown.',
     requestOrQuery: '{ label, tierScope, samples[] }',
+  },
+  {
+    method: 'POST',
+    path: '/api/history/ingest',
+    auth: 'Ingest Bearer',
+    purpose: 'Accepts CI benchmark-results.json uploads via BENCHMARK_INGEST_TOKEN (fails closed 503 if unset) and stores runs + regression checks.',
+    requestOrQuery: 'Authorization: Bearer <BENCHMARK_INGEST_TOKEN> · { label?, variantScope?, results[] }',
   },
   {
     method: 'GET',
