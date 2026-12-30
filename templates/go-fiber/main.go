@@ -21,6 +21,7 @@ func NewFiberApp(pm *PluginManager) *fiber.App {
 	mcpServer := NewMCPServer(pm, MCPServerOptions{Runtime: "go-1.27-fiber", Tier: "production"})
 	app := fiber.New(fiber.Config{
 		DisableStartupMessage: true,
+		Immutable:             true, // Prevent fasthttp buffer reuse from mutating c.Params() stored as map keys (e.g. pm.active)
 		BodyLimit:             MaxUploadBodyBytes,
 		ErrorHandler: func(c *fiber.Ctx, err error) error {
 			var pErr *PluginHTTPError
