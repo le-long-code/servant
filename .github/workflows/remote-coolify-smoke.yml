@@ -34,7 +34,7 @@ jobs:
     environment: staging
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Resolve dispatch options
         id: opts
@@ -94,7 +94,7 @@ jobs:
 
       - name: Upload remote logs on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: remote-coolify-smoke-logs
           path: ci-logs/
