@@ -13,6 +13,8 @@ import {
 import {
   HybridVfsStore,
   VfsError,
+  isActiveWebMime,
+  normalizeBaseMime,
   normalizeWorkspace,
   parseHttpRange,
   validateMimeType,
@@ -1301,6 +1303,89 @@ export function createAgentHubServer(options = {}) {
     return sendJson(res, 200, jsonRpcError(id, -32601, `Method not found: ${method}`, { code: 'METHOD_NOT_FOUND' }), mcpHeaders);
   }
 
+  async function handleStreamingUpload(req, res, urlObj) {
+    if (req.method !== 'POST' && req.method !== 'PUT') {
+      return sendJson(res, 405, { error: { code: 'METHOD_NOT_ALLOWED', message: 'Use POST or PUT for streaming uploads' } }, {
+        Allow: 'POST, PUT',
+      });
+    }
+
+    if (!checkOrigin(req)) {
+      return sendJson(res, 403, { error: { code: 'ORIGIN_NOT_ALLOWED', message: 'Origin not allowed' } });
+    }
+
+    const auth = authenticate(req);
+    if (!auth.ok) {
+      return sendJson(res, auth.httpStatus, { error: { code: auth.code, message: auth.message } });
+    }
+    if (auth.readOnly) {
+      return sendJson(res, 403, {
+        error: { code: 'READ_ONLY_TOKEN', message: 'Read-only token cannot upload media files' },
+      });
+    }
+
+    const workspace = urlObj.searchParams.get('workspace') || String(req.headers['x-media-workspace'] || 'default');
+    const filePath = urlObj.searchParams.get('path') || String(req.headers['x-media-path'] || '');
+    const rawQueryMime = urlObj.searchParams.get('mime') || '';
+    const rawHeaderMime = String(req.headers['content-type'] || '');
+    const headerBaseMime = normalizeBaseMime(rawHeaderMime);
+    const mimeType = rawQueryMime
+      || (headerBaseMime && headerBaseMime !== 'application/octet-stream' && headerBaseMime !== 'multipart/form-data'
+        ? rawHeaderMime
+        : undefined);
+    const expectedSha256 = urlObj.searchParams.get('sha256') || String(req.headers['x-media-sha256'] || '');
+    const rawTags = urlObj.searchParams.get('tags') || String(req.headers['x-media-tags'] || '');
+    const tags = rawTags
+      ? rawTags.split(',').map((t) => t.trim()).filter(Boolean)
+      : [];
+
+    if (!filePath) {
+      return sendJson(res, 400, { error: { code: 'INVALID_PATH', message: 'Query param "path" or header "X-Media-Path" is required' } });
+    }
+
+    const actor = `${auth.role}:${auth.rotationSlot}`;
+    try {
+      const saved = await vfsStore.putFileStream({
+        workspace,
+        filePath,
+        stream: req,
+        mimeType,
+        tags,
+        owner: actor,
+        expectedSha256,
+      });
+
+      let signedDownload = null;
+      if (vfsStore.signingSecret) {
+        signedDownload = vfsStore.signDownloadUrl({
+          workspace: saved.workspace,
+          blobHash: saved.blobHash,
+          mimeType: saved.mimeType,
+          fileName: path.posix.basename(saved.path),
+          ttlSeconds: 300,
+          baseUrl: publicBaseUrl,
+        });
+      }
+
+      const statusCode = saved.updated || saved.deduplicated ? 200 : 201;
+      return sendJson(res, statusCode, {
+        ...saved,
+        downloadUrl: signedDownload?.url || null,
+        downloadExpiresAt: signedDownload?.expiresAt || null,
+      });
+    } catch (err) {
+      const status = err instanceof VfsError ? err.status : 500;
+      const code = err instanceof VfsError ? err.code : 'UPLOAD_FAILED';
+      const message = err?.message || 'Streaming upload failed';
+      res.once('finish', () => {
+        if (!req.destroyed) {
+          req.destroy();
+        }
+      });
+      return sendJson(res, status, { error: { code, message } }, { Connection: 'close' });
+    }
+  }
+
   function handleSignedDownload(req, res, urlObj) {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       return sendJson(res, 405, { error: 'METHOD_NOT_ALLOWED' }, { Allow: 'GET, HEAD' });
@@ -1331,7 +1416,16 @@ export function createAgentHubServer(options = {}) {
       return sendJson(res, 403, { error: 'INVALID_OR_EXPIRED_SIGNATURE' });
     }
 
-    const blobPath = vfsStore.blobPathForHash(blobHash);
+    let blobPath;
+    try {
+      blobPath = vfsStore.blobPathForHash(blobHash);
+    } catch {
+      return sendJson(res, 400, { error: 'INVALID_BLOB_HASH' });
+    }
+    const resolvedBlobsRoot = path.resolve(vfsStore.blobsDir);
+    if (!path.resolve(blobPath).startsWith(`${resolvedBlobsRoot}${path.sep}`)) {
+      return sendJson(res, 400, { error: 'INVALID_BLOB_HASH' });
+    }
     if (!fs.existsSync(blobPath)) {
       return sendJson(res, 404, { error: 'BLOB_NOT_FOUND' });
     }
@@ -1342,7 +1436,9 @@ export function createAgentHubServer(options = {}) {
     const requestedMime = urlObj.searchParams.get('mime');
     if (requestedMime) {
       try {
-        mimeType = validateMimeType(requestedMime, safeName);
+        const candidate = validateMimeType(requestedMime, safeName);
+        // Never emit scriptable/active web MIME types on download origin.
+        mimeType = isActiveWebMime(candidate) ? 'application/octet-stream' : normalizeBaseMime(candidate);
       } catch {
         mimeType = 'application/octet-stream';
       }
@@ -1352,9 +1448,28 @@ export function createAgentHubServer(options = {}) {
       'Content-Type': mimeType,
       'Content-Disposition': `attachment; filename="${safeName}"`,
       'X-Content-Type-Options': 'nosniff',
-      'Cache-Control': 'private, max-age=60',
+      'Cache-Control': 'private, max-age=31536000, immutable',
       'Accept-Ranges': 'bytes',
       ETag: `"sha256-${blobHash}"`,
+    };
+
+    const pipeBlob = (options = undefined) => {
+      const readStream = fs.createReadStream(blobPath, options);
+      const cleanup = () => {
+        if (!readStream.destroyed) {
+          readStream.destroy();
+        }
+      };
+      res.on('close', cleanup);
+      readStream.on('error', () => {
+        cleanup();
+        if (!res.headersSent) {
+          sendJson(res, 500, { error: 'READ_FAILED' });
+        } else {
+          res.end();
+        }
+      });
+      readStream.pipe(res);
     };
 
     const range = parseHttpRange(req.headers.range, stat.size);
@@ -1378,7 +1493,7 @@ export function createAgentHubServer(options = {}) {
         res.end();
         return;
       }
-      fs.createReadStream(blobPath, { start: range.start, end: range.end }).pipe(res);
+      pipeBlob({ start: range.start, end: range.end });
       return;
     }
 
@@ -1390,7 +1505,7 @@ export function createAgentHubServer(options = {}) {
       res.end();
       return;
     }
-    fs.createReadStream(blobPath).pipe(res);
+    pipeBlob();
   }
 
   const server = http.createServer(async (req, res) => {
@@ -1410,6 +1525,7 @@ export function createAgentHubServer(options = {}) {
           version: SERVER_VERSION,
           status: 'ok',
           mcpEndpoint: '/mcp',
+          uploadEndpoint: '/vfs/upload',
           protocolVersion: PROTOCOL_VERSION,
           backend: backendInfo.backend,
           timestamp: new Date().toISOString(),
@@ -1418,6 +1534,10 @@ export function createAgentHubServer(options = {}) {
 
       if (urlObj.pathname === '/mcp') {
         return await handleMcpRequest(req, res);
+      }
+
+      if (urlObj.pathname === '/vfs/upload') {
+        return await handleStreamingUpload(req, res, urlObj);
       }
 
       if (urlObj.pathname.startsWith('/vfs/download/')) {

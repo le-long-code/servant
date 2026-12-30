@@ -31,6 +31,7 @@ export const DEFAULT_WORKSPACE_QUOTA_BYTES = resolvePositiveIntEnv(
   5 * 1024 * 1024,
   10 * 1024 * 1024 * 1024
 );
+export const MAGIC_SNIFF_BYTES = 512;
 export const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 export const PACK_ID_RE = /^[a-z0-9][a-z0-9-]{1,48}$/;
 export const WORKSPACE_RE = /^[a-z0-9][a-z0-9_-]{0,48}$/;
@@ -43,10 +44,34 @@ const ALLOWED_MIME_PREFIXES = [
   'application/json',
   'application/pdf',
   'application/zip',
+  'application/gzip',
   'application/xml',
   'application/yaml',
   'application/wasm',
   'application/octet-stream',
+];
+
+export const BLOCKED_ACTIVE_MIMES = new Set([
+  'text/html',
+  'application/xhtml+xml',
+  'image/svg+xml',
+  'text/javascript',
+  'application/javascript',
+]);
+
+const BLOCKED_EXECUTABLE_MIMES = new Set([
+  'application/x-elf',
+  'application/x-msdownload',
+  'application/x-mach-binary',
+]);
+
+const BINARY_VERIFY_PREFIXES = [
+  'image/',
+  'audio/',
+  'video/',
+  'application/pdf',
+  'application/zip',
+  'application/gzip',
 ];
 
 export class VfsError extends Error {
@@ -56,6 +81,199 @@ export class VfsError extends Error {
     this.code = code;
     this.status = status;
   }
+}
+
+export function normalizeBaseMime(rawMime) {
+  return String(rawMime || '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
+}
+
+export function isActiveWebMime(rawMime) {
+  return BLOCKED_ACTIVE_MIMES.has(normalizeBaseMime(rawMime));
+}
+
+function resolveConfinedPath(baseDir, targetPath, errorCode = 'INVALID_PATH') {
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedTarget = path.resolve(targetPath);
+  if (resolvedTarget === resolvedBase || !resolvedTarget.startsWith(`${resolvedBase}${path.sep}`)) {
+    throw new VfsError(errorCode, 'Resolved path escapes storage directory', 400);
+  }
+  return resolvedTarget;
+}
+
+function hasPrefixBytes(buf, bytes) {
+  if (buf.length < bytes.length) return false;
+  for (let i = 0; i < bytes.length; i += 1) {
+    if (buf[i] !== bytes[i]) return false;
+  }
+  return true;
+}
+
+/**
+ * Zero-dependency magic-byte signature detector for multimedia, documents,
+ * archives, active web markup, and executable binaries.
+ */
+export function detectMimeFromMagicBytes(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length === 0) {
+    return null;
+  }
+
+  // Executables (reject on media upload)
+  if (hasPrefixBytes(buf, [0x7f, 0x45, 0x4c, 0x46])) return 'application/x-elf';
+  if (hasPrefixBytes(buf, [0x4d, 0x5a])) return 'application/x-msdownload';
+  if (
+    hasPrefixBytes(buf, [0xfe, 0xed, 0xfa, 0xce]) ||
+    hasPrefixBytes(buf, [0xfe, 0xed, 0xfa, 0xcf]) ||
+    hasPrefixBytes(buf, [0xcf, 0xfa, 0xed, 0xfe]) ||
+    hasPrefixBytes(buf, [0xce, 0xfa, 0xed, 0xfe]) ||
+    hasPrefixBytes(buf, [0xca, 0xfe, 0xba, 0xbe])
+  ) {
+    return 'application/x-mach-binary';
+  }
+
+  // Images
+  if (hasPrefixBytes(buf, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'image/png';
+  if (hasPrefixBytes(buf, [0xff, 0xd8, 0xff])) return 'image/jpeg';
+  if (hasPrefixBytes(buf, [0x47, 0x49, 0x46, 0x38, 0x37, 0x61]) || hasPrefixBytes(buf, [0x47, 0x49, 0x46, 0x38, 0x39, 0x61])) {
+    return 'image/gif';
+  }
+  if (buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF') {
+    const riffKind = buf.subarray(8, 12).toString('ascii');
+    if (riffKind === 'WEBP') return 'image/webp';
+    if (riffKind === 'WAVE') return 'audio/wav';
+  }
+  if (hasPrefixBytes(buf, [0x42, 0x4d])) return 'image/bmp';
+  if (hasPrefixBytes(buf, [0x00, 0x00, 0x01, 0x00])) return 'image/x-icon';
+  if (hasPrefixBytes(buf, [0x49, 0x49, 0x2a, 0x00]) || hasPrefixBytes(buf, [0x4d, 0x4d, 0x00, 0x2a])) return 'image/tiff';
+
+  // Documents & archives
+  if (buf.length >= 5 && buf.subarray(0, 5).toString('ascii') === '%PDF-') return 'application/pdf';
+  if (
+    hasPrefixBytes(buf, [0x50, 0x4b, 0x03, 0x04]) ||
+    hasPrefixBytes(buf, [0x50, 0x4b, 0x05, 0x06]) ||
+    hasPrefixBytes(buf, [0x50, 0x4b, 0x07, 0x08])
+  ) {
+    return 'application/zip';
+  }
+  if (hasPrefixBytes(buf, [0x1f, 0x8b])) return 'application/gzip';
+
+  // WebM / Matroska
+  if (hasPrefixBytes(buf, [0x1a, 0x45, 0xdf, 0xa3])) return 'video/webm';
+
+  // Audio
+  if (buf.length >= 4 && buf.subarray(0, 4).toString('ascii') === 'OggS') return 'audio/ogg';
+  if (buf.length >= 4 && buf.subarray(0, 4).toString('ascii') === 'fLaC') return 'audio/flac';
+  if (buf.length >= 3 && buf.subarray(0, 3).toString('ascii') === 'ID3') return 'audio/mpeg';
+  if (buf.length >= 2 && buf[0] === 0xff && (buf[1] === 0xfb || buf[1] === 0xf3 || buf[1] === 0xf2)) {
+    return 'audio/mpeg';
+  }
+
+  // ISO BMFF (MP4 / MOV / AVIF / HEIC)
+  if (buf.length >= 12 && buf.subarray(4, 8).toString('ascii') === 'ftyp') {
+    const brand = buf.subarray(8, 12).toString('ascii').toLowerCase();
+    if (brand === 'avif' || brand === 'avis') return 'image/avif';
+    if (brand === 'heic' || brand === 'heix' || brand === 'hevc' || brand === 'mif1') return 'image/heic';
+    if (brand === 'qt  ') return 'video/quicktime';
+    if (brand === 'm4a ') return 'audio/mp4';
+    return 'video/mp4';
+  }
+
+  // Active web markup sniffing (strip UTF-8 BOM + whitespace)
+  const headText = buf
+    .subarray(0, MAGIC_SNIFF_BYTES)
+    .toString('utf8')
+    .replace(/^\uFEFF/, '')
+    .trimStart()
+    .toLowerCase();
+  if (/^<svg[\s>]/.test(headText) || (/^<\?xml/.test(headText) && /<svg[\s>]/.test(headText))) {
+    return 'image/svg+xml';
+  }
+  if (/^<!doctype\s+html[\s>]/.test(headText) || /^<html[\s>]/.test(headText) || /^<script[\s>]/.test(headText)) {
+    return 'text/html';
+  }
+
+  return null;
+}
+
+function areMimesCompatible(declaredBase, detectedBase) {
+  if (declaredBase === detectedBase) return true;
+  if (declaredBase === 'image/jpg' && detectedBase === 'image/jpeg') return true;
+  if ((declaredBase === 'video/mp4' || declaredBase === 'video/quicktime' || declaredBase === 'video/x-m4v') &&
+      (detectedBase === 'video/mp4' || detectedBase === 'video/quicktime')) {
+    return true;
+  }
+  if ((declaredBase === 'audio/mp4' || declaredBase === 'audio/x-m4a') &&
+      (detectedBase === 'audio/mp4' || detectedBase === 'video/mp4')) {
+    return true;
+  }
+  if ((declaredBase === 'audio/mp3' || declaredBase === 'audio/mpeg') && detectedBase === 'audio/mpeg') {
+    return true;
+  }
+  if ((declaredBase === 'audio/x-wav' || declaredBase === 'audio/wave') && detectedBase === 'audio/wav') {
+    return true;
+  }
+  if (declaredBase === 'video/x-matroska' && detectedBase === 'video/webm') {
+    return true;
+  }
+  return false;
+}
+
+export function validateMediaContent({ headerBuf, declaredMime, filePath, strictMedia = false }) {
+  const mime = validateMimeType(declaredMime, filePath);
+  const declaredBase = normalizeBaseMime(mime);
+  const detectedMime = detectMimeFromMagicBytes(headerBuf);
+
+  if (strictMedia && BLOCKED_ACTIVE_MIMES.has(declaredBase)) {
+    throw new VfsError(
+      'ACTIVE_CONTENT_BLOCKED',
+      `Active web MIME type is blocked for multimedia upload: ${declaredBase}`,
+      415
+    );
+  }
+
+  if (detectedMime && BLOCKED_EXECUTABLE_MIMES.has(detectedMime)) {
+    if (strictMedia || declaredBase !== 'application/octet-stream') {
+      throw new VfsError(
+        'EXECUTABLE_REJECTED',
+        `Executable binary signature detected (${detectedMime}) and rejected`,
+        415
+      );
+    }
+  }
+
+  if (detectedMime && BLOCKED_ACTIVE_MIMES.has(detectedMime)) {
+    if (strictMedia || BINARY_VERIFY_PREFIXES.some((prefix) => declaredBase.startsWith(prefix))) {
+      throw new VfsError(
+        'ACTIVE_CONTENT_BLOCKED',
+        `Active web markup signature detected (${detectedMime}) and blocked`,
+        415
+      );
+    }
+  }
+
+  const requiresBinaryCheck = BINARY_VERIFY_PREFIXES.some((prefix) => declaredBase.startsWith(prefix));
+  if (requiresBinaryCheck) {
+    if (!detectedMime || !areMimesCompatible(declaredBase, detectedMime)) {
+      throw new VfsError(
+        'MIME_MISMATCH',
+        `Declared MIME type "${declaredBase}" does not match file signature "${detectedMime || 'unknown'}"`,
+        415
+      );
+    }
+    return { mimeType: mime, detectedMime, magicVerified: true };
+  }
+
+  if (detectedMime && declaredBase === 'application/octet-stream') {
+    return { mimeType: detectedMime, detectedMime, magicVerified: true };
+  }
+
+  return {
+    mimeType: mime,
+    detectedMime: detectedMime || null,
+    magicVerified: Boolean(detectedMime),
+  };
 }
 
 export function normalizeWorkspace(raw) {
@@ -84,7 +302,8 @@ export function normalizeVfsPath(raw) {
 
 export function validateMimeType(rawMime, filePath) {
   const mime = String(rawMime || guessMimeType(filePath)).trim().toLowerCase();
-  if (!ALLOWED_MIME_PREFIXES.some((prefix) => mime.startsWith(prefix))) {
+  const base = normalizeBaseMime(mime);
+  if (!base || !ALLOWED_MIME_PREFIXES.some((prefix) => base.startsWith(prefix))) {
     throw new VfsError('MIME_NOT_ALLOWED', `Disallowed MIME type: ${mime}`, 415);
   }
   return mime;
@@ -147,7 +366,8 @@ export class HybridVfsStore {
     if (!SHA256_HEX_RE.test(hash)) {
       throw new VfsError('INVALID_BLOB_HASH', 'Invalid SHA-256 blob hash');
     }
-    return path.join(this.blobsDir, hash.slice(0, 2), hash.slice(2, 4), hash);
+    const candidate = path.join(this.blobsDir, hash.slice(0, 2), hash.slice(2, 4), hash);
+    return resolveConfinedPath(this.blobsDir, candidate, 'INVALID_BLOB_HASH');
   }
 
   writeBlobAtomic(buf) {
@@ -157,10 +377,20 @@ export class HybridVfsStore {
       return { hash, deduplicated: true, blobPath: target };
     }
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    const tmp = path.join(this.stagingDir, `${hash}.${process.pid}.${Date.now()}.tmp`);
+    const tmp = resolveConfinedPath(
+      this.stagingDir,
+      path.join(this.stagingDir, `${hash}.${process.pid}.${crypto.randomUUID()}.tmp`),
+      'INVALID_PATH'
+    );
     fs.writeFileSync(tmp, buf);
     fs.renameSync(tmp, target);
     return { hash, deduplicated: false, blobPath: target };
+  }
+
+  sanitizeTags(tags) {
+    return Array.isArray(tags)
+      ? tags.filter((t) => typeof t === 'string' && t.trim()).map((t) => t.trim().slice(0, 40)).slice(0, 16)
+      : [];
   }
 
   putFile({
@@ -181,7 +411,13 @@ export class HybridVfsStore {
     if (buf.length > this.maxFileBytes) {
       throw new VfsError('FILE_TOO_LARGE', `File exceeds ${this.maxFileBytes} byte limit`, 413);
     }
-    const mime = validateMimeType(mimeType, cleanPath);
+    const validation = validateMediaContent({
+      headerBuf: buf.subarray(0, MAGIC_SNIFF_BYTES),
+      declaredMime: mimeType,
+      filePath: cleanPath,
+      strictMedia: false,
+    });
+    const mime = validation.mimeType;
     const existing = this.stateStore.getVfsFile(ws, cleanPath);
     const currentUsage = this.stateStore.getWorkspaceVfsUsage(ws);
     const delta = buf.length - (existing ? existing.size_bytes : 0);
@@ -190,9 +426,7 @@ export class HybridVfsStore {
     }
 
     const hash = sha256Hex(buf);
-    const cleanTags = Array.isArray(tags)
-      ? tags.filter((t) => typeof t === 'string' && t.trim()).map((t) => t.trim().slice(0, 40)).slice(0, 16)
-      : [];
+    const cleanTags = this.sanitizeTags(tags);
 
     if (dryRun) {
       return {
@@ -202,6 +436,8 @@ export class HybridVfsStore {
         sha256: hash,
         sizeBytes: buf.length,
         mimeType: mime,
+        detectedMime: validation.detectedMime,
+        magicVerified: validation.magicVerified,
         deduplicated: fs.existsSync(this.blobPathForHash(hash)),
         nextVersion: existing ? existing.version + 1 : 1,
       };
@@ -226,8 +462,172 @@ export class HybridVfsStore {
     });
     return {
       ...row,
+      detectedMime: validation.detectedMime,
+      magicVerified: validation.magicVerified,
       deduplicated,
     };
+  }
+
+  /**
+   * Stream a binary upload directly into staging while hashing SHA-256 on the fly,
+   * validating magic bytes within the first 512 bytes, and enforcing size/quota caps
+   * before atomic CAS commit. Never buffers the full upload in memory.
+   */
+  async putFileStream({
+    workspace = 'default',
+    filePath,
+    stream,
+    mimeType,
+    tags = [],
+    owner = 'agent',
+    expectedSha256 = '',
+    maxBytes,
+  }) {
+    const ws = normalizeWorkspace(workspace);
+    const cleanPath = normalizeVfsPath(filePath);
+    if (cleanPath.startsWith('packs/')) {
+      throw new VfsError('READ_ONLY_MOUNT', 'Cannot write directly into read-only /packs mount namespace', 403);
+    }
+    const normalizedExpected = String(expectedSha256 || '').trim().toLowerCase();
+    if (normalizedExpected && !SHA256_HEX_RE.test(normalizedExpected)) {
+      throw new VfsError('INVALID_BLOB_HASH', 'expectedSha256 must be a 64-character lowercase hex SHA-256 digest', 400);
+    }
+
+    const effectiveMaxBytes = Number.isFinite(maxBytes) && maxBytes > 0
+      ? Math.min(maxBytes, this.maxFileBytes)
+      : this.maxFileBytes;
+    const existing = this.stateStore.getVfsFile(ws, cleanPath);
+    const currentUsage = this.stateStore.getWorkspaceVfsUsage(ws);
+    const maxAllowedByQuota = this.workspaceQuotaBytes - currentUsage + (existing ? existing.size_bytes : 0);
+    if (maxAllowedByQuota < 0) {
+      throw new VfsError('QUOTA_EXCEEDED', `Workspace "${ws}" quota exceeded (${this.workspaceQuotaBytes} bytes)`, 507);
+    }
+
+    // Fail fast on blocked declared MIME before reading any upload bytes.
+    const declaredCandidate = validateMimeType(mimeType, cleanPath);
+    if (isActiveWebMime(declaredCandidate)) {
+      throw new VfsError(
+        'ACTIVE_CONTENT_BLOCKED',
+        `Active web MIME type is blocked for multimedia upload: ${normalizeBaseMime(declaredCandidate)}`,
+        415
+      );
+    }
+
+    const tmpPath = resolveConfinedPath(
+      this.stagingDir,
+      path.join(this.stagingDir, `upload.${process.pid}.${crypto.randomUUID()}.tmp`),
+      'INVALID_PATH'
+    );
+    const hasher = crypto.createHash('sha256');
+    const headChunks = [];
+    let headLen = 0;
+    let totalBytes = 0;
+    let validation = null;
+    let committed = false;
+    let handle = null;
+
+    try {
+      handle = await fs.promises.open(tmpPath, 'wx', 0o600);
+      for await (const rawChunk of stream) {
+        const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+        totalBytes += chunk.length;
+
+        if (totalBytes > effectiveMaxBytes) {
+          throw new VfsError('FILE_TOO_LARGE', `File exceeds ${effectiveMaxBytes} byte limit`, 413);
+        }
+        if (totalBytes > maxAllowedByQuota) {
+          throw new VfsError('QUOTA_EXCEEDED', `Workspace "${ws}" quota exceeded (${this.workspaceQuotaBytes} bytes)`, 507);
+        }
+
+        if (!validation) {
+          const remaining = MAGIC_SNIFF_BYTES - headLen;
+          if (remaining > 0) {
+            const slice = chunk.subarray(0, remaining);
+            headChunks.push(slice);
+            headLen += slice.length;
+          }
+          if (headLen >= MAGIC_SNIFF_BYTES) {
+            validation = validateMediaContent({
+              headerBuf: Buffer.concat(headChunks, headLen),
+              declaredMime: declaredCandidate,
+              filePath: cleanPath,
+              strictMedia: true,
+            });
+          }
+        }
+
+        hasher.update(chunk);
+        await handle.write(chunk);
+      }
+
+      if (!validation) {
+        validation = validateMediaContent({
+          headerBuf: headLen > 0 ? Buffer.concat(headChunks, headLen) : Buffer.alloc(0),
+          declaredMime: declaredCandidate,
+          filePath: cleanPath,
+          strictMedia: true,
+        });
+      }
+
+      await handle.close();
+      handle = null;
+
+      const hash = hasher.digest('hex');
+      if (normalizedExpected && hash !== normalizedExpected) {
+        throw new VfsError('CHECKSUM_MISMATCH', `Uploaded SHA-256 ${hash} did not match expected ${normalizedExpected}`, 400);
+      }
+
+      const targetPath = this.blobPathForHash(hash);
+      let deduplicated = false;
+      if (fs.existsSync(targetPath)) {
+        deduplicated = true;
+        await fs.promises.unlink(tmpPath);
+      } else {
+        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+        await fs.promises.rename(tmpPath, targetPath);
+      }
+      committed = true;
+
+      const cleanTags = this.sanitizeTags(tags);
+      const row = this.stateStore.upsertVfsFile({
+        workspace: ws,
+        filePath: cleanPath,
+        blobHash: hash,
+        sizeBytes: totalBytes,
+        mimeType: validation.mimeType,
+        tags: cleanTags,
+        owner: String(owner || 'agent').slice(0, 64),
+      });
+      this.stateStore.recordActivity({
+        workspace: ws,
+        actor: String(owner || 'agent'),
+        action: existing ? 'vfs.upload_update' : 'vfs.upload',
+        target: cleanPath,
+        summary: `Streamed ${cleanPath} (${totalBytes} bytes, v${row.version}, magic=${validation.magicVerified})`,
+      });
+      return {
+        ...row,
+        detectedMime: validation.detectedMime,
+        magicVerified: validation.magicVerified,
+        deduplicated,
+        updated: Boolean(existing),
+      };
+    } finally {
+      if (handle) {
+        try {
+          await handle.close();
+        } catch {
+          // Best-effort close
+        }
+      }
+      if (!committed) {
+        try {
+          await fs.promises.unlink(tmpPath);
+        } catch {
+          // Already removed or never created
+        }
+      }
+    }
   }
 
   statFile(workspace = 'default', filePath) {

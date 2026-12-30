@@ -18,6 +18,9 @@ import {
   StoreError,
 } from './state-store.mjs';
 import {
+  detectMimeFromMagicBytes,
+} from './vfs-store.mjs';
+import {
   ZipSecurityError,
   buildZipBuffer,
   crc32,
@@ -1000,4 +1003,162 @@ test('outbound webhook dispatch pins resolved IP, preserves Host header and TLS 
   assert.match(tickRedir.results[0].error || '', /redirect blocked/i);
 });
 
+test('magic-byte detector identifies multimedia, active web markup, and executable signatures', () => {
+  assert.equal(detectMimeFromMagicBytes(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13])), 'image/png');
+  assert.equal(detectMimeFromMagicBytes(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10])), 'image/jpeg');
+  assert.equal(detectMimeFromMagicBytes(Buffer.from('GIF89a\x01\x00\x01\x00')), 'image/gif');
+  assert.equal(detectMimeFromMagicBytes(Buffer.from('RIFF\x00\x00\x00\x00WEBP')), 'image/webp');
+  assert.equal(detectMimeFromMagicBytes(Buffer.from('RIFF\x00\x00\x00\x00WAVE')), 'audio/wav');
+  assert.equal(detectMimeFromMagicBytes(Buffer.from('%PDF-1.7\n')), 'application/pdf');
+  assert.equal(detectMimeFromMagicBytes(Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00])), 'application/zip');
+  assert.equal(detectMimeFromMagicBytes(Buffer.from([0x1f, 0x8b, 0x08, 0x00])), 'application/gzip');
+  assert.equal(detectMimeFromMagicBytes(Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f])), 'video/webm');
+  assert.equal(detectMimeFromMagicBytes(Buffer.from('OggS\x00\x02')), 'audio/ogg');
+  assert.equal(detectMimeFromMagicBytes(Buffer.from('fLaC\x00\x00')), 'audio/flac');
+  assert.equal(detectMimeFromMagicBytes(Buffer.from('ID3\x04\x00')), 'audio/mpeg');
+  assert.equal(detectMimeFromMagicBytes(Buffer.from([0, 0, 0, 24, ...Buffer.from('ftypisom')])), 'video/mp4');
+  assert.equal(detectMimeFromMagicBytes(Buffer.from([0, 0, 0, 24, ...Buffer.from('ftypavif')])), 'image/avif');
+  assert.equal(detectMimeFromMagicBytes(Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02])), 'application/x-elf');
+  assert.equal(detectMimeFromMagicBytes(Buffer.from([0x4d, 0x5a, 0x90, 0x00])), 'application/x-msdownload');
+  assert.equal(detectMimeFromMagicBytes(Buffer.from('<!doctype html><html></html>')), 'text/html');
+  assert.equal(detectMimeFromMagicBytes(Buffer.from('\uFEFF  <svg xmlns="http://www.w3.org/2000/svg"></svg>')), 'image/svg+xml');
+  assert.equal(detectMimeFromMagicBytes(Buffer.from('plain markdown text')), null);
+});
 
+test('streaming /vfs/upload enforces auth, magic bytes, checksums, quotas, and cleans staging temp files', async (t) => {
+  const dir = makeTempDir();
+  const hub = createAgentHubServer({
+    dataDir: dir,
+    port: 0,
+    mcpToken: 'op-current',
+    mcpReadonlyToken: 'ro-token',
+    signingSecret: 'media-sign-secret',
+    workspaceQuotaBytes: 4096,
+    maxFileBytes: 2048,
+  });
+  const addr = await hub.start();
+  t.after(async () => {
+    await hub.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  const stagingDir = path.join(dir, 'vfs', 'staging');
+
+  const pngBytes = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    Buffer.alloc(64, 0x22),
+  ]);
+  const pngSha = crypto.createHash('sha256').update(pngBytes).digest('hex');
+
+  // Auth: missing token -> 401; readonly token -> 403
+  const unauth = await fetch(`${baseUrl}/vfs/upload?path=images/a.png`, { method: 'POST', body: pngBytes });
+  assert.equal(unauth.status, 401);
+  const roUpload = await fetch(`${baseUrl}/vfs/upload?path=images/a.png`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ro-token', 'Content-Type': 'image/png' },
+    body: pngBytes,
+  });
+  assert.equal(roUpload.status, 403);
+  assert.equal((await roUpload.json()).error.code, 'READ_ONLY_TOKEN');
+
+  // Valid streaming PNG upload with expected SHA-256 verification
+  const okResp = await fetch(`${baseUrl}/vfs/upload?workspace=proj1&path=images/hero.png&tags=hero,banner&sha256=${pngSha}`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer op-current', 'Content-Type': 'image/png' },
+    body: pngBytes,
+  });
+  assert.equal(okResp.status, 201);
+  const okBody = await okResp.json();
+  assert.equal(okBody.blobHash, pngSha);
+  assert.equal(okBody.detectedMime, 'image/png');
+  assert.equal(okBody.magicVerified, true);
+  assert.equal(okBody.deduplicated, false);
+  assert.ok(okBody.downloadUrl);
+
+  // Auto-signed download delivers immutable cache, ETag, nosniff, attachment, and Range 206
+  const dlResp = await fetch(`${baseUrl}${okBody.downloadUrl}`, { headers: { Range: 'bytes=0-7' } });
+  assert.equal(dlResp.status, 206);
+  assert.equal(dlResp.headers.get('cache-control'), 'private, max-age=31536000, immutable');
+  assert.equal(dlResp.headers.get('etag'), `"sha256-${pngSha}"`);
+  assert.equal(dlResp.headers.get('x-content-type-options'), 'nosniff');
+  assert.match(dlResp.headers.get('content-disposition') || '', /^attachment;/);
+  assert.deepEqual(Buffer.from(await dlResp.arrayBuffer()), pngBytes.subarray(0, 8));
+
+  // Signed download with spoofed active MIME param downgrades to application/octet-stream
+  const svgSigned = hub.vfsStore.signDownloadUrl({
+    workspace: 'proj1',
+    blobHash: pngSha,
+    mimeType: 'image/svg+xml',
+    fileName: 'evil.svg',
+    ttlSeconds: 60,
+  });
+  const downgradedResp = await fetch(`${baseUrl}${svgSigned.url}`);
+  assert.equal(downgradedResp.status, 200);
+  assert.equal(downgradedResp.headers.get('content-type'), 'application/octet-stream');
+
+  // Deduplicated second upload returns 200 with deduplicated=true
+  const dupResp = await fetch(`${baseUrl}/vfs/upload?workspace=proj2&path=images/copy.png`, {
+    method: 'PUT',
+    headers: { Authorization: 'Bearer op-current', 'Content-Type': 'application/octet-stream' },
+    body: pngBytes,
+  });
+  assert.equal(dupResp.status, 200);
+  assert.equal((await dupResp.json()).deduplicated, true);
+
+  // Bad SHA-256 rejected with CHECKSUM_MISMATCH
+  const badHashResp = await fetch(`${baseUrl}/vfs/upload?workspace=proj1&path=images/bad.png&sha256=${'0'.repeat(64)}`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer op-current', 'Content-Type': 'image/png' },
+    body: pngBytes,
+  });
+  assert.equal(badHashResp.status, 400);
+  assert.equal((await badHashResp.json()).error.code, 'CHECKSUM_MISMATCH');
+
+  // Spoofed MIME (JPEG bytes claiming image/png) rejected with 415 MIME_MISMATCH
+  const jpegBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+  const spoofResp = await fetch(`${baseUrl}/vfs/upload?workspace=proj1&path=images/spoof.png`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer op-current', 'Content-Type': 'image/png' },
+    body: jpegBytes,
+  });
+  assert.equal(spoofResp.status, 415);
+  assert.equal((await spoofResp.json()).error.code, 'MIME_MISMATCH');
+
+  // Active HTML/SVG & executable uploads blocked with 415
+  const svgResp = await fetch(`${baseUrl}/vfs/upload?workspace=proj1&path=docs/xss.svg`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer op-current', 'Content-Type': 'image/svg+xml' },
+    body: Buffer.from('<svg onload="alert(1)"></svg>'),
+  });
+  assert.equal(svgResp.status, 415);
+  assert.equal((await svgResp.json()).error.code, 'ACTIVE_CONTENT_BLOCKED');
+
+  const htmlDisguised = await fetch(`${baseUrl}/vfs/upload?workspace=proj1&path=docs/note.txt`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer op-current', 'Content-Type': 'text/plain' },
+    body: Buffer.from('<!doctype html><script>alert(1)</script>'),
+  });
+  assert.equal(htmlDisguised.status, 415);
+  assert.equal((await htmlDisguised.json()).error.code, 'ACTIVE_CONTENT_BLOCKED');
+
+  const elfResp = await fetch(`${baseUrl}/vfs/upload?workspace=proj1&path=bin/tool.bin`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer op-current', 'Content-Type': 'application/octet-stream' },
+    body: Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]),
+  });
+  assert.equal(elfResp.status, 415);
+  assert.equal((await elfResp.json()).error.code, 'EXECUTABLE_REJECTED');
+
+  // Oversized streaming upload rejected with 413 FILE_TOO_LARGE
+  const tooBig = Buffer.concat([Buffer.from('%PDF-1.7\n'), Buffer.alloc(2500, 0x41)]);
+  const bigResp = await fetch(`${baseUrl}/vfs/upload?workspace=proj1&path=docs/huge.pdf`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer op-current', 'Content-Type': 'application/pdf' },
+    body: tooBig,
+  });
+  assert.equal(bigResp.status, 413);
+  assert.equal((await bigResp.json()).error.code, 'FILE_TOO_LARGE');
+
+  // Staging directory must have zero leaked .tmp files after rejections
+  assert.deepEqual(fs.readdirSync(stagingDir), []);
+});

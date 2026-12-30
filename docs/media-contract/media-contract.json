@@ -1,0 +1,87 @@
+{
+  "name": "servant-media-contract",
+  "version": "1.0.0",
+  "description": "Shared multimedia metadata and streaming storage contract for SERVANT servers using PostgreSQL metadata and content-addressed blob/object storage.",
+  "architecture": {
+    "metadataStore": "postgresql-17",
+    "blobStorageDrivers": ["local-cas", "s3-compatible"],
+    "defaultDriver": "local-cas",
+    "localCasLayout": "blobs/<sha256[0:2]>/<sha256[2:4]>/<sha256>",
+    "avoidPostgresByteaAboveBytes": 262144
+  },
+  "postgresSchema": {
+    "schema": "media",
+    "migrationFile": "scripts/postgres-init/02-init-media-schema.sql",
+    "tables": [
+      "media.blobs",
+      "media.assets",
+      "media.variants",
+      "media.upload_sessions",
+      "media.workspace_quotas"
+    ],
+    "roles": {
+      "servant_ro": "SELECT on media metadata tables",
+      "servant_rw": "SELECT, INSERT, UPDATE, DELETE on media metadata tables",
+      "servant_admin": "Schema ownership, quota policy, and garbage-collection administration"
+    }
+  },
+  "httpEndpoints": {
+    "streamUpload": {
+      "methods": ["POST", "PUT"],
+      "path": "/vfs/upload",
+      "auth": "Bearer operator token (MCP_TOKEN or MCP_TOKEN_PREVIOUS); readonly tokens rejected with 403",
+      "queryParams": ["workspace", "path", "mime", "tags", "sha256"],
+      "headers": ["Content-Type", "X-Media-Workspace", "X-Media-Path", "X-Media-Sha256", "X-Media-Tags"],
+      "notes": "Streams request bytes directly to staging, hashes SHA-256 on the fly, verifies magic bytes within the first 512 bytes, enforces file/quota caps before committing, and renames atomically into CAS."
+    },
+    "signedDownload": {
+      "methods": ["GET", "HEAD"],
+      "path": "/vfs/download/:sha256",
+      "auth": "HMAC-SHA256 query signature (ws, exp, name, sig)",
+      "headers": [
+        "Accept-Ranges: bytes",
+        "X-Content-Type-Options: nosniff",
+        "Content-Disposition: attachment; filename=\"...\"",
+        "Cache-Control: private, max-age=31536000, immutable",
+        "ETag: \"sha256-<hash>\""
+      ],
+      "rangeSupport": ["206 Partial Content", "416 Range Not Satisfiable"]
+    }
+  },
+  "limits": {
+    "maxFileBytesEnv": "VFS_MAX_FILE_BYTES",
+    "defaultMaxFileBytes": 104857600,
+    "workspaceQuotaBytesEnv": "VFS_WORKSPACE_QUOTA_BYTES",
+    "defaultWorkspaceQuotaBytes": 524288000,
+    "magicSniffBytes": 512,
+    "signedUrlDefaultTtlSeconds": 300,
+    "gcGracePeriodDays": 7
+  },
+  "security": {
+    "magicByteValidation": true,
+    "blockedActiveMimeTypes": [
+      "text/html",
+      "application/xhtml+xml",
+      "image/svg+xml",
+      "text/javascript",
+      "application/javascript"
+    ],
+    "blockedExecutableSignatures": ["elf", "pe-mz", "mach-o"],
+    "rejectMimeMismatchForBinaryTypes": [
+      "image/",
+      "audio/",
+      "video/",
+      "application/pdf",
+      "application/zip",
+      "application/gzip"
+    ],
+    "downloadDowngradeForActiveMimes": "application/octet-stream",
+    "pathConfinement": "resolve + trailing path.sep boundary check"
+  },
+  "runtimeGuidance": {
+    "go": "Use io.TeeReader for streaming SHA-256 and http.ServeContent for Range/ETag/416 (CGO_ENABLED=0 safe with aws-sdk-go-v2 or minio-go).",
+    "node": "Use stream.pipeline with crypto.createHash('sha256') directly into staging file; never buffer whole media payloads in JSON/base64.",
+    "python": "Use FastAPI UploadFile (disk-spooled) and FileResponse (Range); avoid background GC threads per uvicorn worker.",
+    "php": "Prefer S3 presigned PUTs for large uploads; offload downloads in php-fpm-nginx via X-Accel-Redirect."
+  }
+}

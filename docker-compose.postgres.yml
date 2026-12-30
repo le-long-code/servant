@@ -19,6 +19,7 @@ services:
     volumes:
       - servant_pg_data:/var/lib/postgresql/data
       - ./scripts/postgres-init/01-init-roles.sh:/docker-entrypoint-initdb.d/01-init-roles.sh:ro
+      - ./scripts/postgres-init/02-init-media-schema.sql:/docker-entrypoint-initdb.d/02-init-media-schema.sql:ro
     expose:
       - "5432"
     restart: unless-stopped
