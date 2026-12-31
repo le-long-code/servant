@@ -234,7 +234,11 @@ final class PgManagerCore
      */
     public static function validateSqlStatement(mixed $rawSql, bool $readOnly = false): array
     {
-        $sql = trim((string) ($rawSql ?? ''));
+        $rawStr = (string) ($rawSql ?? '');
+        if (str_contains($rawStr, "\0")) {
+            throw new PgPluginError(400, 'INVALID_SQL', 'sql must not contain null bytes');
+        }
+        $sql = trim($rawStr);
         if ($sql === '' || strlen($sql) > 4000) {
             throw new PgPluginError(400, 'INVALID_SQL', 'sql must be 1..4000 characters');
         }

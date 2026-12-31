@@ -1,0 +1,63 @@
+name: Bot Report Exporter
+
+on:
+  workflow_run:
+    workflows:
+      - CI
+      - Full-Stack Compose Smoke
+      - Servers Smoke
+      - CodeQL
+      - AI security scan
+      - Dependabot Updates
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+  security-events: read
+  issues: write
+
+concurrency:
+  group: bot-report-exporter-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  export-report:
+    name: Update Rolling Bot Report Issue
+    runs-on: ubuntu-latest
+    # Skip on green non-scanner workflow_run completions to avoid unnecessary runs.
+    if: >-
+      github.event_name != 'workflow_run' ||
+      github.event.workflow_run.conclusion != 'success' ||
+      github.event.workflow_run.name == 'CodeQL' ||
+      github.event.workflow_run.name == 'AI security scan'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Export non-secret CI and security summary
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          REPORT_BRANCH: main
+          REPORT_OUT_PATH: bot-report.md
+          UPDATE_ISSUE: "1"
+        run: node scripts/export-bot-report.mjs
+
+      - name: Upload report artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: bot-report
+          path: bot-report.md
+          retention-days: 14
+          if-no-files-found: ignore
