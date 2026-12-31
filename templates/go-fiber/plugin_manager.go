@@ -68,12 +68,27 @@ func parseBoundedIntEnv(name string, fallback, minVal, maxVal int64) int64 {
 	return parsed
 }
 
+func parseBoundedIntEnvAsInt(name string, fallback, minVal, maxVal int) int {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return fallback
+	}
+	parsed, err := strconv.Atoi(raw)
+	if err != nil || parsed < minVal {
+		return fallback
+	}
+	if parsed > maxVal {
+		return maxVal
+	}
+	return parsed
+}
+
 // ResolvePluginLimits reads optional env overrides and clamps them to safe hard ceilings.
 func ResolvePluginLimits() PluginLimits {
 	return PluginLimits{
 		MaxPluginZipBytes:          parseBoundedIntEnv("MAX_PLUGIN_ZIP_BYTES", MaxPluginZipBytes, 64*1024, MaxPluginZipBytesCeiling),
 		MaxPluginUncompressedBytes: uint64(parseBoundedIntEnv("MAX_PLUGIN_UNCOMPRESSED_BYTES", MaxPluginUncompressedBytes, 256*1024, MaxPluginUncompressedBytesCeiling)),
-		MaxPluginEntryCount:        int(parseBoundedIntEnv("MAX_PLUGIN_ENTRY_COUNT", MaxPluginEntryCount, 1, MaxPluginEntryCountCeiling)),
+		MaxPluginEntryCount:        parseBoundedIntEnvAsInt("MAX_PLUGIN_ENTRY_COUNT", MaxPluginEntryCount, 1, MaxPluginEntryCountCeiling),
 		MaxPluginCompressionRatio:  MaxPluginCompressionRatio,
 	}
 }
