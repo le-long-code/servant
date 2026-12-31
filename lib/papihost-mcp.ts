@@ -304,6 +304,9 @@ export async function searchKb(
     trust_level?: PapiHostKbTrustLevel;
     include_community?: boolean;
     onboarding_only?: boolean;
+    updated_since?: string;
+    sort_by?: 'relevance' | 'updated_at' | 'adoption';
+    compact?: boolean;
     limit?: number;
     offset?: number;
   } = {},
@@ -325,7 +328,10 @@ export async function publishKbStandard(
     anti_patterns_markdown?: string;
     author_project?: string;
     supersedes_slug?: string;
+    min_server_version?: string;
+    max_server_version?: string;
     visibility?: 'global' | 'member_only';
+    trust_level?: 'community' | 'verified';
     expected_version?: number;
     change_note?: string;
     dry_run?: boolean;
@@ -369,7 +375,21 @@ export async function endorseKbStandard(
 export async function searchFeatureRequests(
   params: {
     query?: string;
+    status?:
+      | 'open'
+      | 'all'
+      | 'submitted'
+      | 'triaged'
+      | 'planned'
+      | 'in_progress'
+      | 'shipped'
+      | 'declined'
+      | 'duplicate';
     target_area?: PapiHostFeatureArea;
+    priority?: PapiHostFeaturePriority;
+    updated_since?: string;
+    sort_by?: 'status' | 'updated_at' | 'votes';
+    compact?: boolean;
     limit?: number;
     offset?: number;
   } = {},
@@ -404,7 +424,11 @@ export async function requestFeature(
 }
 
 export async function validatePhpPlugin(
-  params: { manifest: Record<string, unknown>; code?: string },
+  params: {
+    manifest?: Record<string, unknown>;
+    manifest_json?: string;
+    php_code?: string;
+  },
   options: PapiHostMcpClientOptions = {}
 ) {
   return callPapiHostTool('papihost_plugins_validate', params, options);
@@ -416,11 +440,13 @@ export async function writeWorkspaceVfsBatch(
     files: Array<{
       path: string;
       content: string;
-      encoding?: 'utf8' | 'base64';
+      encoding?: 'utf-8' | 'base64';
       if_match?: string;
+      overwrite?: boolean;
       ttl_seconds?: number;
     }>;
     overwrite?: boolean;
+    ttl_seconds?: number;
     dry_run?: boolean;
   },
   options: PapiHostMcpClientOptions = {}
@@ -447,7 +473,7 @@ export async function presignWorkspaceVfsDownload(
   params: {
     member_id: string;
     path: string;
-    ttl_seconds?: number;
+    expires_in_seconds?: number;
   },
   options: PapiHostMcpClientOptions = {}
 ) {
@@ -497,6 +523,8 @@ export async function incrWorkspaceKv(
     key: string;
     delta?: number;
     ttl_seconds?: number;
+    ttl_mode?: 'fixed' | 'sliding';
+    dry_run?: boolean;
   },
   options: PapiHostMcpClientOptions = {}
 ) {
@@ -515,7 +543,9 @@ export async function sendWorkspaceWebhook(
   params: {
     member_id: string;
     url: string;
+    method?: 'POST' | 'PUT' | 'PATCH' | 'GET';
     payload: Record<string, unknown>;
+    headers?: Record<string, string>;
     signing_secret?: string;
     dry_run?: boolean;
   },

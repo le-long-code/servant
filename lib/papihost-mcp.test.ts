@@ -5,15 +5,20 @@ import {
   callPapiHostTool,
   DEFAULT_PAPIHOST_MCP_URL,
   endorseKbStandard,
+  incrWorkspaceKv,
   MAX_DB_BATCH_STATEMENTS,
   MAX_VFS_BATCH_FILES,
   PapiHostMcpError,
+  presignWorkspaceVfsDownload,
   publishKbStandard,
   readOnboardingStandards,
   requestFeature,
   resolvePapiHostConfig,
   runWorkspaceDbBatch,
+  searchFeatureRequests,
   searchKb,
+  sendWorkspaceWebhook,
+  validatePhpPlugin,
   writeWorkspaceVfsBatch,
 } from './papihost-mcp';
 
@@ -262,4 +267,68 @@ test('workspace batch helpers enforce server-side batch size bounds', async () =
     (err: unknown) =>
       err instanceof PapiHostMcpError && err.code === 'PAPIHOST_MCP_INVALID_BATCH_SIZE'
   );
+});
+
+test('aligned helpers emit exact papihost-php-mcp v1.5.0 parameter names', async () => {
+  const captured: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const fetchImpl: typeof fetch = async (_input, init) => {
+    const body = JSON.parse(String(init?.body)) as {
+      params: { name: string; arguments: Record<string, unknown> };
+    };
+    captured.push({ name: body.params.name, args: body.params.arguments });
+    return jsonResponse({ jsonrpc: '2.0', id: 1, result: { structuredContent: { ok: true } } });
+  };
+
+  await validatePhpPlugin(
+    { manifest: { schema_version: '1.0', slug: 'demo', name: 'Demo' }, php_code: '<?php return [];' },
+    { token: 'tok', fetchImpl }
+  );
+  await presignWorkspaceVfsDownload(
+    { member_id: 'servant', path: 'report.json', expires_in_seconds: 300 },
+    { token: 'tok', fetchImpl }
+  );
+  await writeWorkspaceVfsBatch(
+    {
+      member_id: 'servant',
+      files: [{ path: 'a.txt', content: 'hi', encoding: 'utf-8', overwrite: false }],
+      ttl_seconds: 600,
+    },
+    { token: 'tok', fetchImpl }
+  );
+  await searchFeatureRequests(
+    { status: 'open', priority: 'high', compact: true, sort_by: 'updated_at' },
+    { token: 'tok', fetchImpl }
+  );
+  await incrWorkspaceKv(
+    { member_id: 'servant', key: 'hits', delta: 1, ttl_seconds: 60, ttl_mode: 'sliding', dry_run: true },
+    { token: 'tok', fetchImpl }
+  );
+  await sendWorkspaceWebhook(
+    {
+      member_id: 'servant',
+      url: 'https://example.com/hook',
+      method: 'PATCH',
+      headers: { 'X-Trace': '1' },
+      payload: { ok: true },
+    },
+    { token: 'tok', fetchImpl }
+  );
+
+  assert.equal(captured[0].args.php_code, '<?php return [];');
+  assert.equal('code' in captured[0].args, false);
+
+  assert.equal(captured[1].args.expires_in_seconds, 300);
+  assert.equal('ttl_seconds' in captured[1].args, false);
+
+  assert.equal((captured[2].args.files as Array<Record<string, unknown>>)[0].encoding, 'utf-8');
+  assert.equal(captured[2].args.ttl_seconds, 600);
+
+  assert.equal(captured[3].args.status, 'open');
+  assert.equal(captured[3].args.compact, true);
+
+  assert.equal(captured[4].args.ttl_mode, 'sliding');
+  assert.equal(captured[4].args.dry_run, true);
+
+  assert.equal(captured[5].args.method, 'PATCH');
+  assert.deepEqual(captured[5].args.headers, { 'X-Trace': '1' });
 });
