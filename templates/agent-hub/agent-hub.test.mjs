@@ -19,7 +19,14 @@ import {
 } from './state-store.mjs';
 import {
   detectMimeFromMagicBytes,
+  parseImageDimensions,
 } from './vfs-store.mjs';
+import {
+  S3CompatibleDriver,
+  StorageDriverError,
+  resolveStorageDriver,
+} from './storage-driver.mjs';
+import { ServantClient, verifyServantWebhook } from './servant-client.mjs';
 import {
   ZipSecurityError,
   buildZipBuffer,
@@ -1161,4 +1168,341 @@ test('streaming /vfs/upload enforces auth, magic bytes, checksums, quotas, and c
 
   // Staging directory must have zero leaked .tmp files after rejections
   assert.deepEqual(fs.readdirSync(stagingDir), []);
+});
+
+test('parseImageDimensions extracts width and height for PNG, GIF, JPEG, and WebP', () => {
+  // PNG 320x240
+  const png = Buffer.alloc(24);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(png, 0);
+  png.writeUInt32BE(13, 8);
+  png.write('IHDR', 12, 'ascii');
+  png.writeUInt32BE(320, 16);
+  png.writeUInt32BE(240, 20);
+  assert.deepEqual(parseImageDimensions(png), { width: 320, height: 240 });
+
+  // GIF 640x480
+  const gif = Buffer.alloc(10);
+  gif.write('GIF89a', 0, 'ascii');
+  gif.writeUInt16LE(640, 6);
+  gif.writeUInt16LE(480, 8);
+  assert.deepEqual(parseImageDimensions(gif), { width: 640, height: 480 });
+
+  // JPEG SOF0 1280x720 (preceded by an APP0 segment)
+  const jpeg = Buffer.from([
+    0xff, 0xd8,
+    0xff, 0xe0, 0x00, 0x06, 0x4a, 0x46, 0x49, 0x46,
+    0xff, 0xc0, 0x00, 0x11, 0x08,
+    0x02, 0xd0, // height = 720
+    0x05, 0x00, // width = 1280
+    0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01,
+  ]);
+  assert.deepEqual(parseImageDimensions(jpeg), { width: 1280, height: 720 });
+
+  // WebP VP8X 800x600
+  const webpX = Buffer.alloc(30);
+  webpX.write('RIFF', 0, 'ascii');
+  webpX.write('WEBP', 8, 'ascii');
+  webpX.write('VP8X', 12, 'ascii');
+  const wMinus = 800 - 1;
+  const hMinus = 600 - 1;
+  webpX[24] = wMinus & 0xff;
+  webpX[25] = (wMinus >> 8) & 0xff;
+  webpX[26] = (wMinus >> 16) & 0xff;
+  webpX[27] = hMinus & 0xff;
+  webpX[28] = (hMinus >> 8) & 0xff;
+  webpX[29] = (hMinus >> 16) & 0xff;
+  assert.deepEqual(parseImageDimensions(webpX), { width: 800, height: 600 });
+
+  // WebP VP8L 100x50
+  const webpL = Buffer.alloc(25);
+  webpL.write('RIFF', 0, 'ascii');
+  webpL.write('WEBP', 8, 'ascii');
+  webpL.write('VP8L', 12, 'ascii');
+  webpL[20] = 0x2f;
+  const wm = 99;
+  const hm = 49;
+  webpL[21] = wm & 0xff;
+  webpL[22] = ((wm >> 8) & 0x3f) | ((hm & 0x03) << 6);
+  webpL[23] = (hm >> 2) & 0xff;
+  webpL[24] = (hm >> 10) & 0x0f;
+  assert.deepEqual(parseImageDimensions(webpL), { width: 100, height: 50 });
+
+  // Unknown buffer
+  assert.equal(parseImageDimensions(Buffer.from('not an image')), null);
+});
+
+test('S3CompatibleDriver signs deterministic SigV4 URLs, hides secrets, and blocks unsafe endpoints', () => {
+  assert.throws(
+    () => resolveStorageDriver({ S3_ENDPOINT: 'https://r2.example.com', S3_BUCKET: 'media' }),
+    (err) => err instanceof StorageDriverError && err.code === 'S3_PARTIAL_CONFIG'
+  );
+  assert.throws(
+    () => new S3CompatibleDriver({
+      endpoint: 'http://127.0.0.1:9000',
+      bucket: 'media',
+      accessKeyId: 'key',
+      secretAccessKey: 'secret',
+    }),
+    (err) => err instanceof StorageDriverError && err.code === 'INVALID_S3_ENDPOINT'
+  );
+  assert.throws(
+    () => new S3CompatibleDriver({
+      endpoint: 'https://169.254.169.254',
+      bucket: 'media',
+      accessKeyId: 'key',
+      secretAccessKey: 'secret',
+    }),
+    (err) => err instanceof StorageDriverError && err.code === 'S3_ENDPOINT_BLOCKED'
+  );
+
+  const driver = new S3CompatibleDriver({
+    endpoint: 'https://s3.us-east-1.amazonaws.com',
+    bucket: 'servant-media',
+    region: 'us-east-1',
+    accessKeyId: 'AKIAEXAMPLE',
+    secretAccessKey: 'SECRETEXAMPLEKEY',
+    forcePathStyle: true,
+  });
+
+  const info = driver.getInfo();
+  assert.equal(info.driver, 's3');
+  assert.equal(info.presignSupported, true);
+  assert.equal('accessKeyId' in info, false);
+  assert.equal('secretAccessKey' in info, false);
+
+  const fixedNow = new Date('2026-12-30T12:00:00.000Z');
+  const hash = 'a'.repeat(64);
+  const put1 = driver.presignPutUrl({ blobHash: hash, expiresSeconds: 300, now: fixedNow });
+  const put2 = driver.presignPutUrl({ blobHash: hash, expiresSeconds: 300, now: fixedNow });
+  assert.equal(put1.url, put2.url);
+  assert.equal(put1.method, 'PUT');
+  assert.match(put1.url, /X-Amz-Algorithm=AWS4-HMAC-SHA256/);
+  assert.match(put1.url, /X-Amz-Date=20261230T120000Z/);
+  assert.match(put1.url, /X-Amz-Signature=[a-f0-9]{64}$/);
+
+  const getUrl = driver.presignGetUrl({
+    blobHash: hash,
+    fileName: 'hero photo.png',
+    responseContentType: 'image/png',
+    expiresSeconds: 120,
+    now: fixedNow,
+  });
+  assert.equal(getUrl.method, 'GET');
+  assert.match(getUrl.url, /response-content-disposition=attachment/);
+  assert.match(getUrl.url, /X-Amz-Signature=[a-f0-9]{64}$/);
+});
+
+test('REST media lifecycle, two-phase GC, job replay, and ServantClient SDK work end-to-end', async (t) => {
+  const dir = makeTempDir();
+  const webhookSecret = 'whsec_sdk_789';
+  const hub = createAgentHubServer({
+    dataDir: dir,
+    port: 0,
+    mcpToken: 'op-current',
+    mcpReadonlyToken: 'ro-token',
+    signingSecret: 'sdk-sign-secret',
+    webhookSecret,
+    webhookAllowedHosts: ['hooks.example'],
+    dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+  });
+  const addr = await hub.start();
+  t.after(async () => {
+    await hub.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  const opClient = new ServantClient({ hubUrl: baseUrl, hubToken: 'op-current' });
+  const roClient = new ServantClient({ hubUrl: baseUrl, hubToken: 'ro-token' });
+
+  // Root advertises new REST endpoints
+  const rootInfo = await (await fetch(`${baseUrl}/`)).json();
+  assert.equal(rootInfo.endpoints.vfsGc, '/vfs/gc');
+  assert.equal(rootInfo.endpoints.vfsPresignUpload, '/vfs/presign-upload');
+  assert.equal(rootInfo.endpoints.schedulerReplay, '/scheduler/jobs/:id/replay');
+
+  // Storage info defaults to local-cas and presign falls back cleanly
+  const storageInfo = await roClient.getStorageInfo();
+  assert.equal(storageInfo.driver, 'local-cas');
+  assert.equal(storageInfo.presignSupported, false);
+
+  const presignFallback = await opClient.presignUpload({
+    workspace: 'acme',
+    path: 'images/banner.png',
+    mimeType: 'image/png',
+  });
+  assert.equal(presignFallback.driver, 'local-cas');
+  assert.equal(presignFallback.presignSupported, false);
+  assert.match(presignFallback.uploadUrl, /^\/vfs\/upload\?/);
+
+  // Readonly blocked from mutations
+  await assert.rejects(
+    () => roClient.collectGarbage({ dryRun: true }),
+    (err) => err.status === 403 && err.code === 'READ_ONLY_TOKEN'
+  );
+  await assert.rejects(
+    () => roClient.deleteMedia({ workspace: 'acme', path: 'images/banner.png' }),
+    (err) => err.status === 403 && err.code === 'READ_ONLY_TOKEN'
+  );
+
+  // Upload a valid PNG with embedded 120x80 dimensions
+  const png = Buffer.alloc(32);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(png, 0);
+  png.writeUInt32BE(13, 8);
+  png.write('IHDR', 12, 'ascii');
+  png.writeUInt32BE(120, 16);
+  png.writeUInt32BE(80, 20);
+
+  const uploaded = await opClient.uploadMedia({
+    workspace: 'acme',
+    path: 'images/banner.png',
+    data: png,
+    mimeType: 'image/png',
+    tags: ['banner'],
+  });
+  assert.equal(uploaded.width, 120);
+  assert.equal(uploaded.height, 80);
+
+  // Share the same blob in another workspace; deleting only one must preserve the blob under GC
+  await opClient.uploadMedia({
+    workspace: 'other',
+    path: 'images/shared.png',
+    data: png,
+    mimeType: 'image/png',
+  });
+
+  const listed = await roClient.listMedia({ workspace: 'acme' });
+  assert.equal(listed.files.length, 1);
+  assert.equal(listed.files[0].width, 120);
+  assert.equal(listed.files[0].height, 80);
+
+  await opClient.deleteMedia({ workspace: 'acme', path: 'images/banner.png' });
+  const gcShared = await opClient.collectGarbage({ graceDays: 0, dryRun: false });
+  assert.equal(gcShared.deletedBlobCount, 0);
+  assert.equal(fs.existsSync(hub.vfsStore.blobPathForHash(uploaded.blobHash)), true);
+
+  // Delete second reference, backdate deleted_at, verify dryRun preview then actual GC purge
+  await opClient.deleteMedia({ workspace: 'other', path: 'images/shared.png' });
+  const oldIso = new Date(Date.now() - 10 * 86_400_000).toISOString();
+  hub.stateStore.db
+    .prepare('UPDATE vfs_files SET deleted_at = ? WHERE blob_hash = ?')
+    .run(oldIso, uploaded.blobHash);
+
+  const gcPreview = await opClient.collectGarbage({ graceDays: 7, dryRun: true });
+  assert.equal(gcPreview.dryRun, true);
+  assert.equal(gcPreview.candidateBlobCount, 1);
+  assert.equal(gcPreview.deletedBlobCount, 0);
+  assert.equal(fs.existsSync(hub.vfsStore.blobPathForHash(uploaded.blobHash)), true);
+
+  const gcRun = await opClient.collectGarbage({ graceDays: 7, dryRun: false });
+  assert.equal(gcRun.deletedBlobCount, 1);
+  assert.equal(gcRun.purgedRowCount, 2);
+  assert.equal(fs.existsSync(hub.vfsStore.blobPathForHash(uploaded.blobHash)), false);
+
+  // Orphan blob older than grace window is also collected
+  const orphanHash = 'b'.repeat(64);
+  const orphanPath = hub.vfsStore.blobPathForHash(orphanHash);
+  fs.mkdirSync(path.dirname(orphanPath), { recursive: true });
+  fs.writeFileSync(orphanPath, Buffer.from('orphan-data'));
+  const oldDate = new Date(Date.now() - 10 * 86_400_000);
+  fs.utimesSync(orphanPath, oldDate, oldDate);
+  const gcOrphan = await opClient.collectGarbage({ graceDays: 7, dryRun: false });
+  assert.equal(gcOrphan.deletedBlobCount, 1);
+  assert.equal(fs.existsSync(orphanPath), false);
+
+  // Scheduler dead_letter replay preserves job ID and job_runs history
+  const job = await opClient.callHubTool('scheduler_enqueue', {
+    workspace: 'acme',
+    target: 'https://hooks.example/event',
+    payload: { evt: 'sync' },
+    maxAttempts: 1,
+  });
+  await hub.stateStore.tickDueJobs({
+    now: new Date(Date.now() + 1000),
+    executor: async () => ({ ok: false, status: 502, error: 'upstream down' }),
+  });
+
+  const deadJobs = await roClient.listJobs({ workspace: 'acme', status: 'dead_letter' });
+  assert.equal(deadJobs.count, 1);
+  assert.equal(deadJobs.jobs[0].id, job.id);
+
+  await assert.rejects(
+    () => roClient.replayJob({ workspace: 'acme', jobId: job.id }),
+    (err) => err.status === 403 && err.code === 'READ_ONLY_TOKEN'
+  );
+
+  const replayed = await opClient.replayJob({ workspace: 'acme', jobId: job.id });
+  assert.equal(replayed.id, job.id);
+  assert.equal(replayed.status, 'pending');
+  assert.equal(replayed.attempts, 0);
+  assert.equal(replayed.replayedFrom, 'dead_letter');
+  assert.equal(replayed.previousRunCount, 1);
+
+  // Re-tick succeeds and subsequent replay is rejected with 409 JOB_NOT_REPLAYABLE
+  await hub.stateStore.tickDueJobs({
+    now: new Date(Date.now() + 2000),
+    executor: async () => ({ ok: true, status: 200 }),
+  });
+  await assert.rejects(
+    () => opClient.replayJob({ workspace: 'acme', jobId: job.id }),
+    (err) => err.status === 409 && err.code === 'JOB_NOT_REPLAYABLE'
+  );
+
+  // verifyServantWebhook constant-time HMAC check
+  const rawBody = JSON.stringify({ event: 'ok' });
+  const sig = hub.stateStore.signWebhookPayload(rawBody);
+  assert.equal(verifyServantWebhook(rawBody, sig, webhookSecret), true);
+  assert.equal(verifyServantWebhook(rawBody, `${sig.slice(0, -1)}x`, webhookSecret), false);
+  assert.equal(verifyServantWebhook(rawBody, sig, 'wrong-secret'), false);
+});
+
+test('POST /vfs/presign-upload returns AWS SigV4 presigned URL when S3CompatibleDriver is active', async (t) => {
+  const dir = makeTempDir();
+  const s3Driver = new S3CompatibleDriver({
+    endpoint: 'https://r2.example.com',
+    bucket: 'servant-bucket',
+    region: 'auto',
+    accessKeyId: 'KEY123',
+    secretAccessKey: 'SECRET456',
+  });
+  const hub = createAgentHubServer({
+    dataDir: dir,
+    port: 0,
+    mcpToken: 'op-current',
+    storageDriver: s3Driver,
+  });
+  const addr = await hub.start();
+  t.after(async () => {
+    await hub.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  const client = new ServantClient({ hubUrl: baseUrl, hubToken: 'op-current' });
+
+  const info = await client.getStorageInfo();
+  assert.equal(info.driver, 's3');
+  assert.equal(info.bucket, 'servant-bucket');
+  assert.equal('secretAccessKey' in info, false);
+
+  const presigned = await client.presignUpload({
+    workspace: 'acme',
+    path: 'videos/demo.mp4',
+    mimeType: 'video/mp4',
+    sha256: 'c'.repeat(64),
+  });
+  assert.equal(presigned.driver, 's3');
+  assert.equal(presigned.presignSupported, true);
+  assert.equal(presigned.uploadMethod, 'PUT');
+  assert.match(presigned.uploadUrl, /X-Amz-Signature=[a-f0-9]{64}$/);
+  assert.equal(presigned.objectKey, `blobs/cc/cc/${'c'.repeat(64)}`);
+
+  // Active web MIME still rejected before presigning
+  await assert.rejects(
+    () => client.presignUpload({
+      workspace: 'acme',
+      path: 'docs/xss.svg',
+      mimeType: 'image/svg+xml',
+    }),
+    (err) => err.status === 415 && err.code === 'ACTIVE_CONTENT_BLOCKED'
+  );
 });

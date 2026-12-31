@@ -920,7 +920,7 @@ curl -i -sS -H "Range: bytes=0-1023" "$HUB_URL$DL_URL" -o /tmp/hero-head.bin`,
         summary:
           'Coordinate multi-agent tasks with optimistic locking (`expectedVersion`), time-bounded leases (`cms_task_claim`), human approvals, and HMAC-verified webhooks.',
         paragraphs: [
-          'Read `servant://workspace/{workspace}/brief` at the start of an agent run to load project goals, open blockers, pending approvals, and pinned FTS5 memories in one call. See `docs/CLIENT_APP_TUTORIALS.md` in the **Repo Docs** tab for the full TypeScript client class, ZIP pack examples, and Python snippets.',
+          'Read `servant://workspace/{workspace}/brief` at the start of an agent run to load project goals, open blockers, pending approvals, and pinned FTS5 memories in one call. A zero-dependency client (`templates/agent-hub/servant-client.mjs`) wraps MCP tools, streaming uploads, `/vfs/presign-upload`, `/vfs/gc`, and dead-letter replay (`/scheduler/jobs/:id/replay`). See `docs/CLIENT_APP_TUTORIALS.md` in the **Repo Docs** tab for the full TypeScript client class, ZIP pack examples, and Python snippets.',
         ],
         codeBlocks: [
           {

@@ -12,22 +12,27 @@ import {
 } from './state-store.mjs';
 import {
   HybridVfsStore,
+  SHA256_HEX_RE,
   VfsError,
   isActiveWebMime,
   normalizeBaseMime,
+  normalizeVfsPath,
   normalizeWorkspace,
   parseHttpRange,
   validateMimeType,
 } from './vfs-store.mjs';
+import { StorageDriverError, resolveStorageDriver } from './storage-driver.mjs';
 import { ZipSecurityError } from './zip-vfs.mjs';
 
 export const PROTOCOL_VERSION = '2026-07-28';
 export const SERVER_NAME = 'servant-agent-hub';
 export const SERVER_VERSION = '3.0.0';
 export const MAX_MCP_BODY_BYTES = 10 * 1024 * 1024; // 10 MiB to support base64 media & ZIP pack imports
+const MAX_REST_JSON_BYTES = 64 * 1024;
 
 const WORKSPACE_BRIEF_URI_RE = /^servant:\/\/workspace\/([a-z0-9][a-z0-9_-]{0,48})\/brief$/;
 const DOWNLOAD_PATH_RE = /^\/vfs\/download\/([a-f0-9]{64})$/;
+const JOB_REPLAY_PATH_RE = /^\/scheduler\/jobs\/([a-zA-Z0-9_-]{3,80})\/replay$/;
 
 function constantTimeEqual(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) {
@@ -678,6 +683,10 @@ export function createAgentHubServer(options = {}) {
       zipLimits: options.zipLimits,
     });
 
+  const storageDriver =
+    options.storageDriver ||
+    resolveStorageDriver(env, { blobsDir: vfsStore.blobsDir });
+
   const jobExecutor = options.jobExecutor || null;
   const schedulerIntervalSeconds = Number(options.schedulerIntervalSeconds ?? env.SCHEDULER_INTERVAL_SECONDS ?? 0);
   let schedulerTimer = null;
@@ -692,6 +701,7 @@ export function createAgentHubServer(options = {}) {
       protocolVersion: PROTOCOL_VERSION,
       backend: backendInfo.backend,
       backendNote: backendInfo.note,
+      mediaStorageDriver: storageDriver.kind,
       uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
       toolCount: tools.length,
       signingConfigured: Boolean(vfsStore.signingSecret),
@@ -1508,6 +1518,225 @@ export function createAgentHubServer(options = {}) {
     pipeBlob();
   }
 
+  function authorizeRest(req, res, { requireOperator = false, mutationMessage = 'Read-only token cannot perform this action' } = {}) {
+    if (!checkOrigin(req)) {
+      sendJson(res, 403, { error: { code: 'ORIGIN_NOT_ALLOWED', message: 'Origin not allowed' } });
+      return null;
+    }
+    const auth = authenticate(req);
+    if (!auth.ok) {
+      sendJson(res, auth.httpStatus, { error: { code: auth.code, message: auth.message } });
+      return null;
+    }
+    if (requireOperator && auth.readOnly) {
+      sendJson(res, 403, { error: { code: 'READ_ONLY_TOKEN', message: mutationMessage } });
+      return null;
+    }
+    return auth;
+  }
+
+  async function readOptionalJsonBody(req) {
+    const raw = await readBodyWithLimit(req, MAX_REST_JSON_BYTES);
+    if (raw.length === 0) {
+      return {};
+    }
+    const parsed = JSON.parse(raw.toString('utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new VfsError('INVALID_REQUEST', 'Request body must be a JSON object', 400);
+    }
+    return parsed;
+  }
+
+  function handleDomainError(res, err, fallbackCode = 'INTERNAL_ERROR') {
+    if (err instanceof StoreError || err instanceof VfsError || err instanceof StorageDriverError || err instanceof ZipSecurityError) {
+      return sendJson(res, err.status || 400, {
+        error: { code: err.code || fallbackCode, message: err.message },
+      });
+    }
+    if (err?.code === 'PAYLOAD_TOO_LARGE') {
+      return sendJson(res, 413, { error: { code: 'PAYLOAD_TOO_LARGE', message: 'Request body too large' } });
+    }
+    if (err instanceof SyntaxError) {
+      return sendJson(res, 400, { error: { code: 'INVALID_JSON', message: 'Invalid JSON request body' } });
+    }
+    return sendJson(res, 500, { error: { code: fallbackCode, message: err?.message || 'Unexpected error' } });
+  }
+
+  function handleVfsListRest(req, res, urlObj) {
+    if (req.method !== 'GET') {
+      return sendJson(res, 405, { error: { code: 'METHOD_NOT_ALLOWED', message: 'Use GET' } }, { Allow: 'GET' });
+    }
+    const auth = authorizeRest(req, res, { requireOperator: false });
+    if (!auth) return;
+    try {
+      const workspace = urlObj.searchParams.get('workspace') || 'default';
+      const prefix = urlObj.searchParams.get('prefix') || '';
+      const includePacks = urlObj.searchParams.get('includePacks') !== 'false';
+      const limit = Number.parseInt(urlObj.searchParams.get('limit') || '100', 10) || 100;
+      return sendJson(res, 200, vfsStore.listFiles({ workspace, prefix, includePacks, limit }));
+    } catch (err) {
+      return handleDomainError(res, err, 'VFS_LIST_FAILED');
+    }
+  }
+
+  function handleVfsDeleteRest(req, res, urlObj) {
+    if (req.method !== 'DELETE') {
+      return sendJson(res, 405, { error: { code: 'METHOD_NOT_ALLOWED', message: 'Use DELETE' } }, { Allow: 'DELETE' });
+    }
+    const auth = authorizeRest(req, res, {
+      requireOperator: true,
+      mutationMessage: 'Read-only token cannot delete media files',
+    });
+    if (!auth) return;
+    const workspace = urlObj.searchParams.get('workspace') || String(req.headers['x-media-workspace'] || 'default');
+    const filePath = urlObj.searchParams.get('path') || String(req.headers['x-media-path'] || '');
+    if (!filePath) {
+      return sendJson(res, 400, { error: { code: 'INVALID_PATH', message: 'Query param "path" or header "X-Media-Path" is required' } });
+    }
+    try {
+      const actor = `${auth.role}:${auth.rotationSlot}`;
+      return sendJson(res, 200, vfsStore.deleteFile(workspace, filePath, actor));
+    } catch (err) {
+      return handleDomainError(res, err, 'VFS_DELETE_FAILED');
+    }
+  }
+
+  function handleVfsStorageInfoRest(req, res) {
+    if (req.method !== 'GET') {
+      return sendJson(res, 405, { error: { code: 'METHOD_NOT_ALLOWED', message: 'Use GET' } }, { Allow: 'GET' });
+    }
+    const auth = authorizeRest(req, res, { requireOperator: false });
+    if (!auth) return;
+    return sendJson(res, 200, storageDriver.getInfo());
+  }
+
+  async function handleVfsPresignUploadRest(req, res) {
+    if (req.method !== 'POST') {
+      return sendJson(res, 405, { error: { code: 'METHOD_NOT_ALLOWED', message: 'Use POST' } }, { Allow: 'POST' });
+    }
+    const auth = authorizeRest(req, res, {
+      requireOperator: true,
+      mutationMessage: 'Read-only token cannot request upload URLs',
+    });
+    if (!auth) return;
+    try {
+      const body = await readOptionalJsonBody(req);
+      const workspace = normalizeWorkspace(body.workspace || 'default');
+      const cleanPath = normalizeVfsPath(body.path);
+      if (cleanPath.startsWith('packs/')) {
+        throw new VfsError('READ_ONLY_MOUNT', 'Cannot upload into read-only /packs mount namespace', 403);
+      }
+      const mimeType = validateMimeType(body.mimeType, cleanPath);
+      if (isActiveWebMime(mimeType)) {
+        throw new VfsError(
+          'ACTIVE_CONTENT_BLOCKED',
+          `Active web MIME type is blocked for multimedia upload: ${normalizeBaseMime(mimeType)}`,
+          415
+        );
+      }
+      const sha256 = String(body.sha256 || '').trim().toLowerCase();
+      if (sha256 && !SHA256_HEX_RE.test(sha256)) {
+        throw new VfsError('INVALID_BLOB_HASH', 'sha256 must be a 64-character lowercase hex digest', 400);
+      }
+      const ttlSeconds = Math.max(30, Math.min(3600, Number(body.ttlSeconds) || 300));
+
+      if (storageDriver.kind === 's3') {
+        const objectKey = sha256
+          ? storageDriver.objectKeyForHash(sha256)
+          : `staging/${workspace}/${crypto.randomUUID()}-${path.posix.basename(cleanPath).replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+        const presigned = storageDriver.presignPutUrl({ key: objectKey, expiresSeconds: ttlSeconds });
+        return sendJson(res, 200, {
+          driver: 's3',
+          presignSupported: true,
+          workspace,
+          path: cleanPath,
+          mimeType,
+          uploadMethod: 'PUT',
+          uploadUrl: presigned.url,
+          objectKey: presigned.key,
+          bucket: presigned.bucket,
+          expiresAt: presigned.expiresAt,
+          signedHeaders: presigned.signedHeaders,
+        });
+      }
+
+      const qs = new URLSearchParams({ workspace, path: cleanPath, mime: mimeType });
+      if (sha256) qs.set('sha256', sha256);
+      const relUrl = `/vfs/upload?${qs.toString()}`;
+      return sendJson(res, 200, {
+        driver: 'local-cas',
+        presignSupported: false,
+        workspace,
+        path: cleanPath,
+        mimeType,
+        uploadMethod: 'POST',
+        uploadUrl: publicBaseUrl ? `${publicBaseUrl.replace(/\/$/, '')}${relUrl}` : relUrl,
+        requiresBearerAuth: true,
+        note: 'Configure S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY_ID, and S3_SECRET_ACCESS_KEY for direct S3 SigV4 presigned uploads.',
+      });
+    } catch (err) {
+      return handleDomainError(res, err, 'PRESIGN_FAILED');
+    }
+  }
+
+  async function handleVfsGcRest(req, res) {
+    if (req.method !== 'POST') {
+      return sendJson(res, 405, { error: { code: 'METHOD_NOT_ALLOWED', message: 'Use POST' } }, { Allow: 'POST' });
+    }
+    const auth = authorizeRest(req, res, {
+      requireOperator: true,
+      mutationMessage: 'Read-only token cannot run garbage collection',
+    });
+    if (!auth) return;
+    try {
+      const body = await readOptionalJsonBody(req);
+      const graceDays = body.graceDays === undefined ? 7 : Number(body.graceDays);
+      const dryRun = Boolean(body.dryRun);
+      const actor = `${auth.role}:${auth.rotationSlot}`;
+      const result = vfsStore.collectGarbage({ graceDays, dryRun, actor });
+      return sendJson(res, 200, result);
+    } catch (err) {
+      return handleDomainError(res, err, 'VFS_GC_FAILED');
+    }
+  }
+
+  function handleSchedulerListRest(req, res, urlObj) {
+    if (req.method !== 'GET') {
+      return sendJson(res, 405, { error: { code: 'METHOD_NOT_ALLOWED', message: 'Use GET' } }, { Allow: 'GET' });
+    }
+    const auth = authorizeRest(req, res, { requireOperator: false });
+    if (!auth) return;
+    try {
+      const workspace = normalizeWorkspace(urlObj.searchParams.get('workspace') || 'default');
+      const status = urlObj.searchParams.get('status') || null;
+      const limit = Number.parseInt(urlObj.searchParams.get('limit') || '50', 10) || 50;
+      const jobs = stateStore.listJobs(workspace, status, limit);
+      return sendJson(res, 200, { workspace, count: jobs.length, jobs });
+    } catch (err) {
+      return handleDomainError(res, err, 'SCHEDULER_LIST_FAILED');
+    }
+  }
+
+  async function handleSchedulerReplayRest(req, res, urlObj, jobId) {
+    if (req.method !== 'POST') {
+      return sendJson(res, 405, { error: { code: 'METHOD_NOT_ALLOWED', message: 'Use POST' } }, { Allow: 'POST' });
+    }
+    const auth = authorizeRest(req, res, {
+      requireOperator: true,
+      mutationMessage: 'Read-only token cannot replay scheduled jobs',
+    });
+    if (!auth) return;
+    try {
+      const body = await readOptionalJsonBody(req);
+      const workspace = normalizeWorkspace(urlObj.searchParams.get('workspace') || body.workspace || 'default');
+      const actor = `${auth.role}:${auth.rotationSlot}`;
+      const replayed = stateStore.replayJob(workspace, jobId, actor);
+      return sendJson(res, 200, replayed);
+    } catch (err) {
+      return handleDomainError(res, err, 'SCHEDULER_REPLAY_FAILED');
+    }
+  }
+
   const server = http.createServer(async (req, res) => {
     try {
       const urlObj = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
@@ -1526,8 +1755,21 @@ export function createAgentHubServer(options = {}) {
           status: 'ok',
           mcpEndpoint: '/mcp',
           uploadEndpoint: '/vfs/upload',
+          endpoints: {
+            mcp: '/mcp',
+            vfsUpload: '/vfs/upload',
+            vfsFiles: '/vfs/files',
+            vfsDelete: '/vfs/file',
+            vfsStorageInfo: '/vfs/storage-info',
+            vfsPresignUpload: '/vfs/presign-upload',
+            vfsGc: '/vfs/gc',
+            vfsDownload: '/vfs/download/:sha256',
+            schedulerJobs: '/scheduler/jobs',
+            schedulerReplay: '/scheduler/jobs/:id/replay',
+          },
           protocolVersion: PROTOCOL_VERSION,
           backend: backendInfo.backend,
+          mediaStorageDriver: storageDriver.kind,
           timestamp: new Date().toISOString(),
         });
       }
@@ -1540,8 +1782,37 @@ export function createAgentHubServer(options = {}) {
         return await handleStreamingUpload(req, res, urlObj);
       }
 
+      if (urlObj.pathname === '/vfs/files') {
+        return handleVfsListRest(req, res, urlObj);
+      }
+
+      if (urlObj.pathname === '/vfs/file') {
+        return handleVfsDeleteRest(req, res, urlObj);
+      }
+
+      if (urlObj.pathname === '/vfs/storage-info') {
+        return handleVfsStorageInfoRest(req, res);
+      }
+
+      if (urlObj.pathname === '/vfs/presign-upload') {
+        return await handleVfsPresignUploadRest(req, res);
+      }
+
+      if (urlObj.pathname === '/vfs/gc') {
+        return await handleVfsGcRest(req, res);
+      }
+
       if (urlObj.pathname.startsWith('/vfs/download/')) {
         return handleSignedDownload(req, res, urlObj);
+      }
+
+      if (urlObj.pathname === '/scheduler/jobs') {
+        return handleSchedulerListRest(req, res, urlObj);
+      }
+
+      const replayMatch = JOB_REPLAY_PATH_RE.exec(urlObj.pathname);
+      if (replayMatch) {
+        return await handleSchedulerReplayRest(req, res, urlObj, replayMatch[1]);
       }
 
       return sendJson(res, 404, { error: 'NOT_FOUND' });
@@ -1585,7 +1856,7 @@ export function createAgentHubServer(options = {}) {
     });
   }
 
-  return { server, stateStore, vfsStore, start, stop };
+  return { server, stateStore, vfsStore, storageDriver, start, stop };
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

@@ -197,6 +197,104 @@ export function detectMimeFromMagicBytes(buf) {
   return null;
 }
 
+const JPEG_SOF_MARKERS = new Set([
+  0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7,
+  0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf,
+]);
+
+const DIM_PEEK_BYTES_JPEG = 65_536;
+
+/**
+ * Zero-dependency image dimension parser supporting PNG, GIF, JPEG (SOF*), and WebP (VP8/VP8L/VP8X).
+ * Returns { width, height } or null when unknown/truncated.
+ */
+export function parseImageDimensions(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 10) {
+    return null;
+  }
+
+  // PNG: 8-byte signature + 4-byte length + 'IHDR' + 4-byte width + 4-byte height
+  if (buf.length >= 24 && hasPrefixBytes(buf, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
+    if (buf.subarray(12, 16).toString('ascii') === 'IHDR') {
+      const width = buf.readUInt32BE(16);
+      const height = buf.readUInt32BE(20);
+      if (width > 0 && height > 0) return { width, height };
+    }
+    return null;
+  }
+
+  // GIF: 'GIF87a' / 'GIF89a' + uint16LE width + uint16LE height
+  if (hasPrefixBytes(buf, [0x47, 0x49, 0x46, 0x38, 0x37, 0x61]) || hasPrefixBytes(buf, [0x47, 0x49, 0x46, 0x38, 0x39, 0x61])) {
+    const width = buf.readUInt16LE(6);
+    const height = buf.readUInt16LE(8);
+    if (width > 0 && height > 0) return { width, height };
+    return null;
+  }
+
+  // WebP: RIFF....WEBP followed by VP8X, VP8L, or VP8 chunk
+  if (buf.length >= 25 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') {
+    const chunk = buf.subarray(12, 16).toString('ascii');
+    if (chunk === 'VP8X' && buf.length >= 30) {
+      const width = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16));
+      const height = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16));
+      if (width > 0 && height > 0) return { width, height };
+    } else if (chunk === 'VP8L' && buf.length >= 25 && buf[20] === 0x2f) {
+      const b1 = buf[21];
+      const b2 = buf[22];
+      const b3 = buf[23];
+      const b4 = buf[24];
+      const width = 1 + (((b2 & 0x3f) << 8) | b1);
+      const height = 1 + (((b4 & 0x0f) << 10) | (b3 << 2) | ((b2 & 0xc0) >> 6));
+      if (width > 0 && height > 0) return { width, height };
+    } else if (chunk === 'VP8 ' && buf.length >= 30) {
+      if (buf[23] === 0x9d && buf[24] === 0x01 && buf[25] === 0x2a) {
+        const width = buf.readUInt16LE(26) & 0x3fff;
+        const height = buf.readUInt16LE(28) & 0x3fff;
+        if (width > 0 && height > 0) return { width, height };
+      }
+    }
+    return null;
+  }
+
+  // JPEG: scan segments for SOF marker
+  if (hasPrefixBytes(buf, [0xff, 0xd8])) {
+    let offset = 2;
+    while (offset + 4 < buf.length) {
+      if (buf[offset] !== 0xff) {
+        offset += 1;
+        continue;
+      }
+      while (offset < buf.length && buf[offset] === 0xff) {
+        offset += 1;
+      }
+      if (offset >= buf.length) break;
+      const marker = buf[offset];
+      offset += 1;
+      if (marker === 0xd8 || marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) {
+        continue;
+      }
+      if (offset + 2 > buf.length) break;
+      const segLen = buf.readUInt16BE(offset);
+      if (segLen < 2) break;
+      if (JPEG_SOF_MARKERS.has(marker)) {
+        if (offset + 7 <= buf.length) {
+          const height = buf.readUInt16BE(offset + 3);
+          const width = buf.readUInt16BE(offset + 5);
+          if (width > 0 && height > 0) return { width, height };
+        }
+        return null;
+      }
+      if (marker === 0xda) {
+        // Start of Scan reached without SOF header
+        break;
+      }
+      offset += segLen;
+    }
+  }
+
+  return null;
+}
+
 function areMimesCompatible(declaredBase, detectedBase) {
   if (declaredBase === detectedBase) return true;
   if (declaredBase === 'image/jpg' && detectedBase === 'image/jpeg') return true;
@@ -427,6 +525,7 @@ export class HybridVfsStore {
 
     const hash = sha256Hex(buf);
     const cleanTags = this.sanitizeTags(tags);
+    const dims = parseImageDimensions(buf);
 
     if (dryRun) {
       return {
@@ -438,6 +537,8 @@ export class HybridVfsStore {
         mimeType: mime,
         detectedMime: validation.detectedMime,
         magicVerified: validation.magicVerified,
+        width: dims?.width ?? null,
+        height: dims?.height ?? null,
         deduplicated: fs.existsSync(this.blobPathForHash(hash)),
         nextVersion: existing ? existing.version + 1 : 1,
       };
@@ -452,6 +553,8 @@ export class HybridVfsStore {
       mimeType: mime,
       tags: cleanTags,
       owner: String(owner || 'agent').slice(0, 64),
+      width: dims?.width ?? null,
+      height: dims?.height ?? null,
     });
     this.stateStore.recordActivity({
       workspace: ws,
@@ -521,6 +624,8 @@ export class HybridVfsStore {
     const hasher = crypto.createHash('sha256');
     const headChunks = [];
     let headLen = 0;
+    const dimChunks = [];
+    let dimLen = 0;
     let totalBytes = 0;
     let validation = null;
     let committed = false;
@@ -547,13 +652,23 @@ export class HybridVfsStore {
             headLen += slice.length;
           }
           if (headLen >= MAGIC_SNIFF_BYTES) {
+            const headerBuf = Buffer.concat(headChunks, headLen);
             validation = validateMediaContent({
-              headerBuf: Buffer.concat(headChunks, headLen),
+              headerBuf,
               declaredMime: declaredCandidate,
               filePath: cleanPath,
               strictMedia: true,
             });
+            if (validation.detectedMime === 'image/jpeg') {
+              dimChunks.push(headerBuf);
+              dimLen = headerBuf.length;
+            }
           }
+        } else if (validation.detectedMime === 'image/jpeg' && dimLen < DIM_PEEK_BYTES_JPEG) {
+          const remain = DIM_PEEK_BYTES_JPEG - dimLen;
+          const slice = chunk.subarray(0, remain);
+          dimChunks.push(slice);
+          dimLen += slice.length;
         }
 
         hasher.update(chunk);
@@ -561,12 +676,17 @@ export class HybridVfsStore {
       }
 
       if (!validation) {
+        const headerBuf = headLen > 0 ? Buffer.concat(headChunks, headLen) : Buffer.alloc(0);
         validation = validateMediaContent({
-          headerBuf: headLen > 0 ? Buffer.concat(headChunks, headLen) : Buffer.alloc(0),
+          headerBuf,
           declaredMime: declaredCandidate,
           filePath: cleanPath,
           strictMedia: true,
         });
+        if (validation.detectedMime && validation.detectedMime.startsWith('image/')) {
+          dimChunks.push(headerBuf);
+          dimLen = headerBuf.length;
+        }
       }
 
       await handle.close();
@@ -576,6 +696,13 @@ export class HybridVfsStore {
       if (normalizedExpected && hash !== normalizedExpected) {
         throw new VfsError('CHECKSUM_MISMATCH', `Uploaded SHA-256 ${hash} did not match expected ${normalizedExpected}`, 400);
       }
+
+      const dimsBuf = dimLen > 0
+        ? Buffer.concat(dimChunks, dimLen)
+        : (headLen > 0 ? Buffer.concat(headChunks, headLen) : Buffer.alloc(0));
+      const dims = validation.detectedMime && validation.detectedMime.startsWith('image/')
+        ? parseImageDimensions(dimsBuf)
+        : null;
 
       const targetPath = this.blobPathForHash(hash);
       let deduplicated = false;
@@ -597,6 +724,8 @@ export class HybridVfsStore {
         mimeType: validation.mimeType,
         tags: cleanTags,
         owner: String(owner || 'agent').slice(0, 64),
+        width: dims?.width ?? null,
+        height: dims?.height ?? null,
       });
       this.stateStore.recordActivity({
         workspace: ws,
@@ -795,6 +924,126 @@ export class HybridVfsStore {
       summary: `Soft-deleted ${cleanPath}`,
     });
     return { deleted: true, workspace: ws, path: cleanPath };
+  }
+
+  /**
+   * Two-phase content-addressed blob garbage collector.
+   * Phase 1: Collect unreferenced soft-deleted blobs older than graceDays plus orphan files on disk.
+   * Phase 2 (when dryRun=false): Unlink confined blob files and purge eligible soft-deleted DB rows.
+   */
+  collectGarbage({ graceDays = 7, dryRun = false, actor = 'agent', now = new Date() } = {}) {
+    const numericGrace = Number(graceDays);
+    const boundedGraceDays = Number.isFinite(numericGrace) ? Math.max(0, Math.min(365, numericGrace)) : 7;
+    const cutoffMs = now.getTime() - boundedGraceDays * 86_400_000;
+    const cutoffIso = new Date(cutoffMs).toISOString();
+
+    const activeHashes = this.stateStore.listActiveBlobHashes();
+    const recentDeletedHashes = this.stateStore.listRecentDeletedBlobHashes(cutoffIso);
+    const dbCandidates = this.stateStore.listUnreferencedBlobHashes(cutoffIso);
+
+    const candidateMap = new Map();
+    for (const item of dbCandidates) {
+      if (activeHashes.has(item.blobHash) || !SHA256_HEX_RE.test(item.blobHash)) {
+        continue;
+      }
+      const p = this.blobPathForHash(item.blobHash);
+      const exists = fs.existsSync(p);
+      const sizeBytes = exists ? fs.statSync(p).size : 0;
+      candidateMap.set(item.blobHash, {
+        blobHash: item.blobHash,
+        source: 'soft_deleted',
+        blobPath: p,
+        exists,
+        sizeBytes,
+        deletedCount: item.deletedCount,
+      });
+    }
+
+    // Also inspect disk for orphan CAS blobs not tracked in any active or recent-grace row.
+    if (fs.existsSync(this.blobsDir)) {
+      for (const l1 of fs.readdirSync(this.blobsDir, { withFileTypes: true })) {
+        if (!l1.isDirectory() || !/^[a-f0-9]{2}$/.test(l1.name)) continue;
+        const l1Path = resolveConfinedPath(this.blobsDir, path.join(this.blobsDir, l1.name));
+        for (const l2 of fs.readdirSync(l1Path, { withFileTypes: true })) {
+          if (!l2.isDirectory() || !/^[a-f0-9]{2}$/.test(l2.name)) continue;
+          const l2Path = resolveConfinedPath(this.blobsDir, path.join(l1Path, l2.name));
+          for (const entry of fs.readdirSync(l2Path, { withFileTypes: true })) {
+            if (!entry.isFile() || !SHA256_HEX_RE.test(entry.name)) continue;
+            const hash = entry.name;
+            if (activeHashes.has(hash) || recentDeletedHashes.has(hash) || candidateMap.has(hash)) {
+              continue;
+            }
+            const blobPath = resolveConfinedPath(this.blobsDir, path.join(l2Path, hash));
+            const st = fs.statSync(blobPath);
+            if (st.mtimeMs <= cutoffMs) {
+              candidateMap.set(hash, {
+                blobHash: hash,
+                source: 'orphan_disk',
+                blobPath,
+                exists: true,
+                sizeBytes: st.size,
+                deletedCount: 0,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    const candidates = Array.from(candidateMap.values());
+    const reclaimableBytes = candidates.reduce((sum, c) => sum + c.sizeBytes, 0);
+    const dbHashes = dbCandidates.map((d) => d.blobHash);
+
+    if (dryRun) {
+      return {
+        dryRun: true,
+        graceDays: boundedGraceDays,
+        cutoffIso,
+        candidateBlobCount: candidates.length,
+        deletedBlobCount: 0,
+        purgedRowCount: 0,
+        reclaimableBytes,
+        reclaimedBytes: 0,
+        candidates: candidates.map((c) => ({
+          blobHash: c.blobHash,
+          source: c.source,
+          sizeBytes: c.sizeBytes,
+          existsOnDisk: c.exists,
+        })),
+      };
+    }
+
+    let deletedBlobCount = 0;
+    let reclaimedBytes = 0;
+    for (const c of candidates) {
+      if (c.exists) {
+        const confined = resolveConfinedPath(this.blobsDir, c.blobPath, 'INVALID_BLOB_HASH');
+        if (fs.existsSync(confined)) {
+          fs.unlinkSync(confined);
+          deletedBlobCount += 1;
+          reclaimedBytes += c.sizeBytes;
+        }
+      }
+    }
+    const purgedRowCount = this.stateStore.purgeSoftDeletedVfsRows(cutoffIso, dbHashes);
+    this.stateStore.recordActivity({
+      workspace: 'default',
+      actor,
+      action: 'vfs.gc',
+      target: 'blobs',
+      summary: `GC removed ${deletedBlobCount} blob(s) (${reclaimedBytes} bytes), purged ${purgedRowCount} row(s)`,
+    });
+
+    return {
+      dryRun: false,
+      graceDays: boundedGraceDays,
+      cutoffIso,
+      candidateBlobCount: candidates.length,
+      deletedBlobCount,
+      purgedRowCount,
+      reclaimableBytes,
+      reclaimedBytes,
+    };
   }
 
   parsePackPath(cleanPath) {

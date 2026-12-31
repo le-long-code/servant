@@ -506,6 +506,11 @@ curl -sS -X POST "$HUB_URL/mcp" \
 
 - Set `SCHEDULER_INTERVAL_SECONDS=15` in `templates/agent-hub/docker-compose.yml` for automatic background dispatch, or call `scheduler_tick` explicitly from cron/CI.
 - Configure `WEBHOOK_ALLOWED_HOSTS` (comma-separated) so outbound delivery only reaches approved public hosts.
+- Inspect jobs via `GET $HUB_URL/scheduler/jobs?workspace=acme&status=dead_letter` (`readonly`+), and replay a `dead_letter` or `cancelled` job while preserving its ID and `job_runs` history with:
+  ```bash
+  curl -sS -X POST "$HUB_URL/scheduler/jobs/<jobId>/replay?workspace=acme" \
+    -H "Authorization: Bearer $MCP_TOKEN" | jq .
+  ```
 
 ### 7.2 Verify `X-Servant-Signature` in your webhook receiver
 
@@ -537,9 +542,9 @@ def verify_servant_webhook(raw_body: bytes, sig_header: str, secret: str) -> boo
 
 ---
 
-## Tutorial 8 — Drop-In TypeScript Client (`servant-client.ts`)
+## Tutorial 8 — Drop-In Client (`templates/agent-hub/servant-client.mjs` & TypeScript)
 
-Use this zero-dependency helper in your backend service or Next.js API routes:
+A zero-dependency ESM client is bundled at **`templates/agent-hub/servant-client.mjs`** exporting `ServantClient` (`callServerTool`, `callHubTool`, `readWorkspaceBrief`, `uploadMedia`, `listMedia`, `deleteMedia`, `getStorageInfo`, `presignUpload`, `collectGarbage`, `signMediaUrl`, `listJobs`, `replayJob`) and `verifyServantWebhook`. For TypeScript projects, you can also copy the class below into your backend service or Next.js API routes:
 
 ```ts
 export interface ServantClientOptions {

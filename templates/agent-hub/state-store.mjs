@@ -702,6 +702,17 @@ export class AgentStateStore {
         created_at TEXT NOT NULL
       );
     `);
+
+    // Idempotent schema migration for image dimensions on existing SQLite DBs.
+    const vfsCols = new Set(
+      this.db.prepare('PRAGMA table_info(vfs_files)').all().map((c) => c.name)
+    );
+    if (!vfsCols.has('width')) {
+      this.db.exec('ALTER TABLE vfs_files ADD COLUMN width INTEGER');
+    }
+    if (!vfsCols.has('height')) {
+      this.db.exec('ALTER TABLE vfs_files ADD COLUMN height INTEGER');
+    }
   }
 
   close() {
@@ -859,8 +870,10 @@ export class AgentStateStore {
 
   // ---- VFS Metadata Helpers ----
 
-  upsertVfsFile({ workspace, filePath, blobHash, sizeBytes, mimeType, tags, owner }) {
+  upsertVfsFile({ workspace, filePath, blobHash, sizeBytes, mimeType, tags, owner, width = null, height = null }) {
     const ts = nowIso();
+    const safeWidth = Number.isInteger(width) && width > 0 ? width : null;
+    const safeHeight = Number.isInteger(height) && height > 0 ? height : null;
     const existing = this.db
       .prepare('SELECT version FROM vfs_files WHERE workspace = ? AND path = ?')
       .get(workspace, filePath);
@@ -868,15 +881,15 @@ export class AgentStateStore {
       const nextVersion = existing.version + 1;
       this.db
         .prepare(
-          'UPDATE vfs_files SET blob_hash = ?, size_bytes = ?, mime_type = ?, tags_json = ?, owner = ?, version = ?, deleted_at = NULL, updated_at = ? WHERE workspace = ? AND path = ?'
+          'UPDATE vfs_files SET blob_hash = ?, size_bytes = ?, mime_type = ?, tags_json = ?, owner = ?, width = ?, height = ?, version = ?, deleted_at = NULL, updated_at = ? WHERE workspace = ? AND path = ?'
         )
-        .run(blobHash, sizeBytes, mimeType, JSON.stringify(tags || []), owner, nextVersion, ts, workspace, filePath);
+        .run(blobHash, sizeBytes, mimeType, JSON.stringify(tags || []), owner, safeWidth, safeHeight, nextVersion, ts, workspace, filePath);
     } else {
       this.db
         .prepare(
-          'INSERT INTO vfs_files (workspace, path, blob_hash, size_bytes, mime_type, tags_json, owner, version, deleted_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?)'
+          'INSERT INTO vfs_files (workspace, path, blob_hash, size_bytes, mime_type, tags_json, owner, width, height, version, deleted_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?)'
         )
-        .run(workspace, filePath, blobHash, sizeBytes, mimeType, JSON.stringify(tags || []), owner, ts, ts);
+        .run(workspace, filePath, blobHash, sizeBytes, mimeType, JSON.stringify(tags || []), owner, safeWidth, safeHeight, ts, ts);
     }
     return this.getVfsFile(workspace, filePath);
   }
@@ -897,6 +910,8 @@ export class AgentStateStore {
       mimeType: row.mime_type,
       tags: parseJsonSafe(row.tags_json, []),
       owner: row.owner,
+      width: row.width ?? null,
+      height: row.height ?? null,
       version: row.version,
       updatedAt: row.updated_at,
     };
@@ -917,6 +932,8 @@ export class AgentStateStore {
       mimeType: row.mime_type,
       tags: parseJsonSafe(row.tags_json, []),
       owner: row.owner,
+      width: row.width ?? null,
+      height: row.height ?? null,
       version: row.version,
       updatedAt: row.updated_at,
     }));
@@ -927,6 +944,61 @@ export class AgentStateStore {
       .prepare('UPDATE vfs_files SET deleted_at = ?, updated_at = ? WHERE workspace = ? AND path = ? AND deleted_at IS NULL')
       .run(nowIso(), nowIso(), workspace, filePath);
     return info.changes > 0;
+  }
+
+  listActiveBlobHashes() {
+    const rows = this.db
+      .prepare('SELECT DISTINCT blob_hash AS blobHash FROM vfs_files WHERE deleted_at IS NULL')
+      .all();
+    return new Set(rows.map((r) => r.blobHash));
+  }
+
+  listRecentDeletedBlobHashes(graceCutoffIso) {
+    const rows = this.db
+      .prepare('SELECT DISTINCT blob_hash AS blobHash FROM vfs_files WHERE deleted_at IS NOT NULL AND deleted_at > ?')
+      .all(graceCutoffIso);
+    return new Set(rows.map((r) => r.blobHash));
+  }
+
+  listUnreferencedBlobHashes(graceCutoffIso) {
+    const rows = this.db
+      .prepare(
+        `SELECT blob_hash AS blobHash,
+                COUNT(*) AS deletedCount,
+                MAX(deleted_at) AS latestDeletedAt
+         FROM vfs_files
+         GROUP BY blob_hash
+         HAVING SUM(CASE WHEN deleted_at IS NULL THEN 1 ELSE 0 END) = 0
+            AND MAX(deleted_at) IS NOT NULL
+            AND MAX(deleted_at) <= ?`
+      )
+      .all(graceCutoffIso);
+    return rows.map((r) => ({
+      blobHash: r.blobHash,
+      deletedCount: Number(r.deletedCount || 0),
+      latestDeletedAt: r.latestDeletedAt,
+    }));
+  }
+
+  purgeSoftDeletedVfsRows(graceCutoffIso, blobHashes = null) {
+    if (Array.isArray(blobHashes)) {
+      if (blobHashes.length === 0) {
+        return 0;
+      }
+      let total = 0;
+      const stmt = this.db.prepare(
+        'DELETE FROM vfs_files WHERE blob_hash = ? AND deleted_at IS NOT NULL AND deleted_at <= ?'
+      );
+      for (const hash of blobHashes) {
+        const info = stmt.run(hash, graceCutoffIso);
+        total += Number(info.changes || 0);
+      }
+      return total;
+    }
+    const info = this.db
+      .prepare('DELETE FROM vfs_files WHERE deleted_at IS NOT NULL AND deleted_at <= ?')
+      .run(graceCutoffIso);
+    return Number(info.changes || 0);
   }
 
   getWorkspaceVfsUsage(workspace) {
@@ -1076,6 +1148,58 @@ export class AgentStateStore {
       });
     }
     return info.changes > 0;
+  }
+
+  getJob(workspace = 'default', jobId) {
+    const row = this.db
+      .prepare('SELECT * FROM jobs WHERE workspace = ? AND id = ?')
+      .get(workspace, jobId);
+    return this.formatJob(row);
+  }
+
+  listJobRuns(jobId, limit = 20) {
+    const cap = Math.max(1, Math.min(100, Number(limit) || 20));
+    return this.db
+      .prepare(
+        'SELECT id, job_id AS jobId, attempt, status, response_status AS responseStatus, error_message AS errorMessage, duration_ms AS durationMs, ran_at AS ranAt FROM job_runs WHERE job_id = ? ORDER BY ran_at DESC LIMIT ?'
+      )
+      .all(jobId, cap);
+  }
+
+  replayJob(workspace = 'default', jobId, actor = 'agent') {
+    const existing = this.db
+      .prepare('SELECT * FROM jobs WHERE workspace = ? AND id = ?')
+      .get(workspace, jobId);
+    if (!existing) {
+      throw new StoreError('JOB_NOT_FOUND', `Job not found: ${jobId}`, 404);
+    }
+    if (existing.status !== 'dead_letter' && existing.status !== 'cancelled') {
+      throw new StoreError(
+        'JOB_NOT_REPLAYABLE',
+        `Only dead_letter or cancelled jobs can be replayed (current status: ${existing.status})`,
+        409
+      );
+    }
+    const ts = nowIso();
+    this.db
+      .prepare(
+        "UPDATE jobs SET status = 'pending', attempts = 0, lease_until = NULL, last_error = NULL, run_at = ?, updated_at = ? WHERE workspace = ? AND id = ?"
+      )
+      .run(ts, ts, workspace, jobId);
+    this.recordActivity({
+      workspace,
+      actor,
+      action: 'scheduler.replay',
+      target: jobId,
+      summary: `Replayed ${existing.status} job ${jobId}`,
+    });
+    const replayed = this.getJob(workspace, jobId);
+    const runs = this.listJobRuns(jobId, 20);
+    return {
+      ...replayed,
+      replayedFrom: existing.status,
+      previousRunCount: runs.length,
+    };
   }
 
   signWebhookPayload(rawBody) {

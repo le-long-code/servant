@@ -32,10 +32,11 @@ test('DOCS_PLUGIN_SECURITY_LIMITS stays in sync with PLUGIN_SECURITY_LIMITS', ()
 });
 
 test('DOCS_CHAPTERS covers all core chapters and documents every template variant', () => {
-  assert.equal(DOCS_CHAPTERS.length, 6);
+  assert.equal(DOCS_CHAPTERS.length, 7);
   for (const ch of DOCS_CHAPTERS) {
     assert.ok(ch.sections.length >= 2, `${ch.id} should have at least 2 sections`);
   }
+  assert.ok(DOCS_CHAPTERS.some((c) => c.id === 'client-tutorials'));
 
   assert.equal(DOCUMENTED_VARIANT_IDS.length, ALL_TEMPLATES.length);
   const runtimesChapter = DOCS_CHAPTERS.find((c) => c.id === 'runtimes');
@@ -87,6 +88,9 @@ test('searchDocumentation returns all chapters on empty query and filters accura
 
   const wazeroResults = searchDocumentation('wazero');
   assert.ok(wazeroResults.some((r) => r.chapter.id === 'runtimes'));
+
+  const tutorialResults = searchDocumentation('servant-client');
+  assert.ok(tutorialResults.some((r) => r.chapter.id === 'client-tutorials'));
 
   const noMatch = searchDocumentation('nonexistent-xyz-token-999');
   assert.equal(noMatch.length, 0);

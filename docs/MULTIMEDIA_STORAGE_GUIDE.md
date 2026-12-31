@@ -44,7 +44,19 @@ Mounted automatically by `docker-compose.postgres.yml` right after `01-init-role
 - Metadata accepted via query params or headers: `workspace` / `X-Media-Workspace`, `path` / `X-Media-Path`, `mime` / `Content-Type`, `tags` / `X-Media-Tags`, `sha256` / `X-Media-Sha256`.
 - Streams directly to a `0o600` temp file in `vfs/staging/` using `fs.promises.open`—**never buffers the whole upload in RAM**.
 - Computes SHA-256 on the fly, verifies magic bytes within the first `512` bytes, enforces `VFS_MAX_FILE_BYTES` (default `100 MiB`) and `VFS_WORKSPACE_QUOTA_BYTES` (default `500 MiB`) mid-stream, and deterministically closes/unlinks the temp file on any rejection or abort.
-- Commits atomically via rename to `vfs/blobs/ab/cd/<sha256>` (or unlinks on cross-workspace deduplication).
+- Commits atomically via rename to `vfs/blobs/ab/cd/<sha256>` (or unlinks on cross-workspace deduplication) and records parsed `width`/`height` for **PNG, GIF, JPEG, and WebP**.
+
+### Additional Authenticated Media REST Endpoints (`:3100`)
+
+| Endpoint | Token Scope | Purpose |
+| :--- | :--- | :--- |
+| `GET /vfs/files` | `readonly`+ | List workspace blobs, mounted ZIP packs, and quota usage |
+| `DELETE /vfs/file` | `operator` | Soft-delete a mutable workspace file (`?workspace=...&path=...`) |
+| `GET /vfs/storage-info` | `readonly`+ | Return active driver (`local-cas` or `s3`) without exposing secrets |
+| `POST /vfs/presign-upload` | `operator` | Issue AWS SigV4 presigned `PUT` URL when `S3_*` env vars are set, or fallback `/vfs/upload` descriptor on `local-cas` |
+| `POST /vfs/gc` | `operator` | Run two-phase CAS blob garbage collection (`{ graceDays: 7, dryRun: false }`) |
+
+> **Optional S3-compatible object storage:** configure `S3_ENDPOINT`, `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_FORCE_PATH_STYLE`, and (for local HTTP MinIO only) `S3_ALLOW_PRIVATE_ENDPOINT=true`. Non-HTTPS and private/metadata endpoints are blocked by default.
 
 ### Download: `GET` / `HEAD /vfs/download/:sha256`
 
@@ -71,7 +83,7 @@ Mounted automatically by `docker-compose.postgres.yml` right after `01-init-role
 ## 5. Async Derivative Pipeline, GC & Backups
 
 1. **Keep HTTP servers fast:** after committing a blob, enqueue background jobs (`media_variants`, PDF text extraction → `media.blobs.extracted_text_tsv`, `ffprobe` poster frames, EXIF stripping, optional ClamAV scan) in a dedicated worker container—never inside lean `64–256 MB` API servers.
-2. **Two-phase garbage collection:** soft-delete sets `deleted_at`; a periodic GC worker marks unreferenced blobs (`unreferenced_at = NOW()`), waits a grace period (recommended **7 days**), deletes from disk/S3, then removes the `media.blobs` row.
+2. **Two-phase garbage collection:** soft-delete sets `deleted_at`; `POST /vfs/gc` (or a periodic GC worker) previews with `dryRun: true`, waits the grace window (default **7 days**), removes unreferenced/orphan blobs safely inside `vfs/blobs/`, then purges eligible soft-deleted metadata rows.
 3. **Coordinated backups:** back up PostgreSQL and the blob volume (or S3 versioned bucket) together so metadata rows never reference missing blobs.
 
 ---
