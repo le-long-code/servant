@@ -49,7 +49,7 @@ const (
 type PluginLimits struct {
 	MaxPluginZipBytes          int64
 	MaxPluginUncompressedBytes uint64
-	MaxPluginEntryCount        int
+	MaxPluginEntryCount        int64
 	MaxPluginCompressionRatio  uint64
 }
 
@@ -73,7 +73,7 @@ func ResolvePluginLimits() PluginLimits {
 	return PluginLimits{
 		MaxPluginZipBytes:          parseBoundedIntEnv("MAX_PLUGIN_ZIP_BYTES", MaxPluginZipBytes, 64*1024, MaxPluginZipBytesCeiling),
 		MaxPluginUncompressedBytes: uint64(parseBoundedIntEnv("MAX_PLUGIN_UNCOMPRESSED_BYTES", MaxPluginUncompressedBytes, 256*1024, MaxPluginUncompressedBytesCeiling)),
-		MaxPluginEntryCount:        int(parseBoundedIntEnv("MAX_PLUGIN_ENTRY_COUNT", MaxPluginEntryCount, 1, MaxPluginEntryCountCeiling)),
+		MaxPluginEntryCount:        parseBoundedIntEnv("MAX_PLUGIN_ENTRY_COUNT", MaxPluginEntryCount, 1, MaxPluginEntryCountCeiling),
 		MaxPluginCompressionRatio:  MaxPluginCompressionRatio,
 	}
 }
