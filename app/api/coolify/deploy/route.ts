@@ -5,7 +5,7 @@ import {
   getOrCreateUser,
   recordDeploymentLog,
 } from '../../../../src/db/queries.ts';
-import { validateWebhookUrl } from '../../../../lib/servant-regression.ts';
+import { resolveAndValidateWebhookUrl } from '../../../../src/lib/webhook-security.ts';
 
 function sanitizeResponseText(raw: string): string {
   return raw.replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 280);
@@ -47,7 +47,7 @@ export async function POST(req: NextRequest) {
       typeof decoded.name === 'string' ? decoded.name : ''
     );
 
-    const webhook = await getCoolifyWebhookForDispatch(webhookId);
+    const webhook = await getCoolifyWebhookForDispatch(webhookId, user.id);
     if (!webhook) {
       return NextResponse.json(
         { error: 'Coolify webhook target not found.' },
@@ -55,7 +55,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const urlCheck = validateWebhookUrl(webhook.targetUrl);
+    const urlCheck = await resolveAndValidateWebhookUrl(webhook.targetUrl);
     if (!urlCheck.valid || !urlCheck.normalizedUrl) {
       return NextResponse.json(
         { error: urlCheck.error ?? 'Webhook target URL failed security validation.' },

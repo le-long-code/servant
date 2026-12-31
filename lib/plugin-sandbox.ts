@@ -661,8 +661,19 @@ export function isHostRunnableVariant(
   return variantId === 'node' || variantId === 'node-fastify' || variantId === 'python';
 }
 
+const SANDBOX_BASE_DIR = path.resolve(os.tmpdir(), 'servant-studio-plugin-sandbox');
+const ALLOWED_SANDBOX_DIR_NAMES = new Set<string>(SANDBOX_VARIANTS.map((v) => v.variantId));
+
 export function getSandboxDataDir(variantId: string): string {
-  return path.join(os.tmpdir(), 'servant-studio-plugin-sandbox', variantId);
+  const safeId = ALLOWED_SANDBOX_DIR_NAMES.has(variantId) ? variantId : '';
+  if (!safeId) {
+    throw new Error(`Invalid sandbox variant id: ${variantId}`);
+  }
+  const resolved = path.resolve(SANDBOX_BASE_DIR, safeId);
+  if (!resolved.startsWith(SANDBOX_BASE_DIR + path.sep)) {
+    throw new Error('Sandbox path escapes base directory');
+  }
+  return resolved;
 }
 
 export async function ensureSandboxRunning(

@@ -28,8 +28,21 @@ export function redactText(input) {
 
 export function tailLines(text, maxLines = LOG_TAIL_LINES) {
   const lines = String(text ?? '').replace(/\r\n/g, '\n').split('\n');
-  const trimmed = lines.slice(-maxLines).join('\n').trim();
-  return redactText(trimmed);
+  // Drop trailing Post job cleanup noise so reports show the actual failing command/error.
+  const cleanupIdx = lines.findIndex((line) => line.includes('Post job cleanup.'));
+  const relevant = cleanupIdx > 0 ? lines.slice(0, cleanupIdx) : lines;
+  let errorIdx = -1;
+  for (let i = relevant.length - 1; i >= 0; i -= 1) {
+    if (relevant[i].includes('##[error]')) {
+      errorIdx = i;
+      break;
+    }
+  }
+  const slice =
+    errorIdx !== -1
+      ? relevant.slice(Math.max(0, errorIdx - Math.max(10, maxLines - 15)), Math.min(relevant.length, errorIdx + 15))
+      : relevant.slice(-maxLines);
+  return redactText(slice.join('\n').trim());
 }
 
 export function truncateBody(markdown, maxChars = MAX_ISSUE_BODY_CHARS) {

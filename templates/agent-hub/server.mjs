@@ -715,12 +715,15 @@ export function createAgentHubServer(options = {}) {
     if (!mcpToken && !mcpReadonlyToken) {
       return { ok: false, httpStatus: 503, rpcCode: -32003, code: 'MCP_TOKEN_UNCONFIGURED', message: 'Neither MCP_TOKEN nor MCP_READONLY_TOKEN is configured' };
     }
-    const authHeader = String(req.headers.authorization || '');
-    const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
-    if (!match) {
+    const authHeader = String(req.headers.authorization || '').trim();
+    const spaceIdx = authHeader.search(/\s/);
+    if (spaceIdx === -1 || authHeader.slice(0, spaceIdx).toLowerCase() !== 'bearer') {
       return { ok: false, httpStatus: 401, rpcCode: -32001, code: 'UNAUTHORIZED', message: 'Missing or invalid Bearer token' };
     }
-    const provided = match[1].trim();
+    const provided = authHeader.slice(spaceIdx + 1).trim();
+    if (!provided) {
+      return { ok: false, httpStatus: 401, rpcCode: -32001, code: 'UNAUTHORIZED', message: 'Missing or invalid Bearer token' };
+    }
     if (mcpToken && constantTimeEqual(provided, mcpToken)) {
       return { ok: true, role: 'operator', readOnly: false, rotationSlot: 'current' };
     }
@@ -1641,9 +1644,9 @@ export function createAgentHubServer(options = {}) {
       const ttlSeconds = Math.max(30, Math.min(3600, Number(body.ttlSeconds) || 300));
 
       if (storageDriver.kind === 's3') {
-        const objectKey = sha256
-          ? storageDriver.objectKeyForHash(sha256)
-          : `staging/${workspace}/${crypto.randomUUID()}-${path.posix.basename(cleanPath).replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+        // Always stage presigned uploads under a fresh UUID key so clients cannot overwrite verified CAS blobs.
+        const safeName = path.posix.basename(cleanPath).replace(/[^a-zA-Z0-9._-]/g, '_');
+        const objectKey = `staging/${workspace}/${crypto.randomUUID()}-${safeName}`;
         const presigned = storageDriver.presignPutUrl({ key: objectKey, expiresSeconds: ttlSeconds });
         return sendJson(res, 200, {
           driver: 's3',

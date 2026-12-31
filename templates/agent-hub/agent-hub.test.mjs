@@ -1494,7 +1494,7 @@ test('POST /vfs/presign-upload returns AWS SigV4 presigned URL when S3Compatible
   assert.equal(presigned.presignSupported, true);
   assert.equal(presigned.uploadMethod, 'PUT');
   assert.match(presigned.uploadUrl, /X-Amz-Signature=[a-f0-9]{64}$/);
-  assert.equal(presigned.objectKey, `blobs/cc/cc/${'c'.repeat(64)}`);
+  assert.match(presigned.objectKey, /^staging\/acme\/[0-9a-f-]{36}-demo\.mp4$/);
 
   // Active web MIME still rejected before presigning
   await assert.rejects(

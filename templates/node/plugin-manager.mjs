@@ -69,6 +69,8 @@ const STRIPPED_HEADERS = new Set([
   'proxy-authorization',
   'x-admin-token',
   'x-forwarded-authorization',
+  'x-servant-mcp-role',
+  'x-servant-confirm',
 ]);
 
 export class PluginHttpError extends Error {
@@ -1169,11 +1171,20 @@ export function createPluginManager(options = {}) {
     }
 
     const requestId = randomUUID();
+    const sanitizedHeaders = sanitizeDispatchHeaders(reqInput.headers);
+    if (reqInput.trustedHeaders && typeof reqInput.trustedHeaders === 'object') {
+      if (typeof reqInput.trustedHeaders['x-servant-mcp-role'] === 'string') {
+        sanitizedHeaders['x-servant-mcp-role'] = reqInput.trustedHeaders['x-servant-mcp-role'];
+      }
+      if (typeof reqInput.trustedHeaders['x-servant-confirm'] === 'string') {
+        sanitizedHeaders['x-servant-confirm'] = reqInput.trustedHeaders['x-servant-confirm'];
+      }
+    }
     const sanitizedReq = {
       method,
       path: subpath,
       query: reqInput.query ?? {},
-      headers: sanitizeDispatchHeaders(reqInput.headers),
+      headers: sanitizedHeaders,
       body: reqInput.body ?? null,
     };
 

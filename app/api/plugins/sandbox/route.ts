@@ -75,8 +75,10 @@ export async function POST(req: NextRequest) {
       const action = String(formData.get('action') || 'upload-file');
       const variantId = String(formData.get('variantId') || 'node');
       const authModeRaw = String(formData.get('authMode') || 'valid');
-      const authMode: 'valid' | 'missing' | 'invalid' =
-        authModeRaw === 'missing' || authModeRaw === 'invalid' ? authModeRaw : 'valid';
+      if (authModeRaw !== 'valid' && authModeRaw !== 'missing' && authModeRaw !== 'invalid') {
+        return NextResponse.json({ error: 'Invalid authMode' }, { status: 400 });
+      }
+      const authMode: 'valid' | 'missing' | 'invalid' = authModeRaw;
 
       const meta = getVariantMeta(variantId);
       if (!meta) {
@@ -147,8 +149,10 @@ export async function POST(req: NextRequest) {
     const action = typeof body.action === 'string' ? body.action : '';
     const variantId = typeof body.variantId === 'string' ? body.variantId : 'node';
     const authModeRaw = typeof body.authMode === 'string' ? body.authMode : 'valid';
-    const authMode: 'valid' | 'missing' | 'invalid' =
-      authModeRaw === 'missing' || authModeRaw === 'invalid' ? authModeRaw : 'valid';
+    if (authModeRaw !== 'valid' && authModeRaw !== 'missing' && authModeRaw !== 'invalid') {
+      return NextResponse.json({ error: 'Invalid authMode' }, { status: 400 });
+    }
+    const authMode: 'valid' | 'missing' | 'invalid' = authModeRaw;
 
     const meta = getVariantMeta(variantId);
     if (!meta) {

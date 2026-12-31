@@ -182,11 +182,14 @@ export async function POST(req: NextRequest) {
       ? body.variants
       : body?.runtimes;
     if (Array.isArray(rawList) && rawList.length > 0) {
-      const filtered = rawList.filter((r): r is VariantId =>
-        VALID_VARIANTS.has(r as VariantId)
-      );
-      if (filtered.length > 0) {
-        requested = filtered;
+      const capped = rawList.slice(0, ALL_TEMPLATES.length * 2);
+      const uniqueValid = [...new Set(
+        capped.filter((r): r is VariantId =>
+          typeof r === 'string' && VALID_VARIANTS.has(r as VariantId)
+        )
+      )].slice(0, ALL_TEMPLATES.length);
+      if (uniqueValid.length > 0) {
+        requested = uniqueValid;
       }
     }
   } catch {

@@ -187,10 +187,10 @@ export function detectMimeFromMagicBytes(buf) {
     .replace(/^\uFEFF/, '')
     .trimStart()
     .toLowerCase();
-  if (/^<svg[\s>]/.test(headText) || (/^<\?xml/.test(headText) && /<svg[\s>]/.test(headText))) {
+  if (/^<svg[\s>/]/i.test(headText) || (/^<\?xml/i.test(headText) && /<svg[\s>/]/i.test(headText))) {
     return 'image/svg+xml';
   }
-  if (/^<!doctype\s+html[\s>]/.test(headText) || /^<html[\s>]/.test(headText) || /^<script[\s>]/.test(headText)) {
+  if (/^<!doctype\s+html[\s>/]/i.test(headText) || /^<html[\s>/]/i.test(headText) || /^<script[\s>/]/i.test(headText)) {
     return 'text/html';
   }
 

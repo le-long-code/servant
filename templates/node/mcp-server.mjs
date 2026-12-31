@@ -1031,11 +1031,70 @@ export function createMcpHandler(options = {}) {
               body: jsonRpcError(id, -32004, 'Read-only MCP token cannot invoke mutating methods', 'READ_ONLY_TOKEN'),
             };
           }
+          const snapshot = pluginManager.listPlugins();
+          const activePlugin = (snapshot.plugins || []).find((p) => p.id === pluginId && p.status === 'active');
+          const matchedRoute = activePlugin?.routes?.find((r) => {
+            const rm = String(r.method || 'GET').toUpperCase();
+            if (rm !== 'ALL' && rm !== invokeMethod) return false;
+            const pSegs = String(r.path || '/').split('?')[0].split('/').filter(Boolean);
+            const aSegs = rawPath.split('?')[0].split('/').filter(Boolean);
+            if (pSegs.length !== aSegs.length && !pSegs.includes('*')) return false;
+            for (let i = 0; i < pSegs.length; i += 1) {
+              if (pSegs[i] === '*') return true;
+              if (pSegs[i].startsWith(':')) continue;
+              if (pSegs[i] !== aSegs[i]) return false;
+            }
+            return pSegs.length === aSegs.length;
+          });
+          if (activePlugin && !matchedRoute) {
+            totalErrors += 1;
+            recordEvent({ event: 'route_not_found', tool: toolName, method: invokeMethod, status: 404, durationMs: performance.now() - startMs, role: auth.role });
+            return {
+              status: 200,
+              headers: baseResponseHeaders(),
+              body: jsonRpcError(id, -32602, `No declared route matches ${invokeMethod} ${rawPath}`, 'ROUTE_NOT_FOUND'),
+            };
+          }
+          if (matchedRoute) {
+            const routeMethod = String(matchedRoute.method || 'GET').toUpperCase();
+            const routeReadOnly = routeMethod === 'ALL'
+              ? READONLY_METHODS.has(invokeMethod)
+              : (matchedRoute.readOnly === true || READONLY_METHODS.has(routeMethod));
+            if (auth.readOnly && !routeReadOnly) {
+              totalErrors += 1;
+              recordEvent({ event: 'readonly_denied', tool: toolName, method: invokeMethod, status: 403, durationMs: performance.now() - startMs, role: auth.role });
+              return {
+                status: 200,
+                headers: baseResponseHeaders(),
+                body: jsonRpcError(id, -32004, 'Read-only MCP token cannot invoke mutating plugin routes', 'READ_ONLY_TOKEN'),
+              };
+            }
+            const routeMinRole = typeof matchedRoute.minRole === 'string' && matchedRoute.minRole
+              ? matchedRoute.minRole
+              : (routeReadOnly ? 'readonly' : 'operator');
+            const reqRank = ROLE_RANK[routeMinRole] ?? ROLE_RANK.operator;
+            if ((auth.rank ?? ROLE_RANK.readonly) < reqRank) {
+              totalErrors += 1;
+              recordEvent({ event: 'role_denied', tool: toolName, method: invokeMethod, status: 403, durationMs: performance.now() - startMs, role: auth.role });
+              return {
+                status: 200,
+                headers: baseResponseHeaders(),
+                body: jsonRpcError(id, -32004, `Role "${auth.role}" cannot invoke route requiring "${routeMinRole}"`, 'INSUFFICIENT_ROLE'),
+              };
+            }
+            if ((matchedRoute.requiresConfirm === true || matchedRoute.destructive === true) && !dryRun && (typeof args.confirm !== 'string' || !args.confirm.trim())) {
+              totalErrors += 1;
+              recordEvent({ event: 'confirm_required', tool: toolName, method: invokeMethod, status: 200, durationMs: performance.now() - startMs, role: auth.role });
+              return {
+                status: 200,
+                headers: baseResponseHeaders(),
+                body: jsonRpcError(id, -32602, 'Destructive route requires explicit confirm string (or dry_run: true)', 'CONFIRMATION_REQUIRED'),
+              };
+            }
+          }
           const query = normalizeQuery(args.query);
           if (dryRun) {
-            const snapshot = pluginManager.listPlugins();
-            const found = (snapshot.plugins || []).find((p) => p.id === pluginId && p.status === 'active');
-            recordEvent({ event: 'tool_dry_run', tool: toolName, method: invokeMethod, status: found ? 200 : 404, durationMs: performance.now() - startMs, role: auth.role });
+            recordEvent({ event: 'tool_dry_run', tool: toolName, method: invokeMethod, status: activePlugin ? 200 : 404, durationMs: performance.now() - startMs, role: auth.role });
             return {
               status: 200,
               headers: baseResponseHeaders(),
@@ -1044,22 +1103,27 @@ export function createMcpHandler(options = {}) {
                 toolResultPayload(
                   {
                     dryRun: true,
-                    pluginActive: Boolean(found),
+                    pluginActive: Boolean(activePlugin),
                     wouldInvoke: { pluginId, method: invokeMethod, path: rawPath, query },
                     role: auth.role,
                     readOnly: auth.readOnly,
                   },
-                  !found
+                  !activePlugin
                 )
               ),
             };
           }
           try {
+            const trustedHeaders = { 'x-servant-mcp-role': auth.role };
+            if (typeof args.confirm === 'string') {
+              trustedHeaders['x-servant-confirm'] = args.confirm;
+            }
             const dispatched = await pluginManager.dispatch(pluginId, {
               method: invokeMethod,
               path: rawPath,
               query,
               headers: sanitizeHeaders(headers),
+              trustedHeaders,
               body: args.body ?? null,
             });
             const respStatus = dispatched.status ?? 200;
@@ -1180,15 +1244,16 @@ export function createMcpHandler(options = {}) {
 
         try {
           const pluginHeaders = sanitizeHeaders(headers);
-          pluginHeaders['x-servant-mcp-role'] = auth.role;
+          const trustedHeaders = { 'x-servant-mcp-role': auth.role };
           if (typeof args.confirm === 'string') {
-            pluginHeaders['x-servant-confirm'] = args.confirm;
+            trustedHeaders['x-servant-confirm'] = args.confirm;
           }
           const dispatched = await pluginManager.dispatch(match.pluginId, {
             method: dispatchMethod,
             path: targetPath,
             query,
             headers: pluginHeaders,
+            trustedHeaders,
             body: args.body ?? null,
           });
           const respStatus = dispatched.status ?? 200;

@@ -6,7 +6,7 @@ import {
   getOrCreateUser,
   listCoolifyWebhooksAndLogs,
 } from '../../../../src/db/queries.ts';
-import { validateWebhookUrl } from '../../../../lib/servant-regression.ts';
+import { resolveAndValidateWebhookUrl } from '../../../../src/lib/webhook-security.ts';
 
 export async function GET(req: NextRequest) {
   const decoded = await verifyBearerRequest(req);
@@ -68,7 +68,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const urlCheck = validateWebhookUrl(targetUrl);
+  const urlCheck = await resolveAndValidateWebhookUrl(targetUrl);
   if (!urlCheck.valid || !urlCheck.normalizedUrl) {
     return NextResponse.json(
       { error: urlCheck.error ?? 'Invalid webhook URL.' },

@@ -38,6 +38,23 @@ test('tailLines returns the last N lines redacted', () => {
   assert.equal(out, 'POSTGRES_PASSWORD=[REDACTED]\nline4');
 });
 
+test('tailLines extracts error context and drops Post job cleanup noise', () => {
+  const text = [
+    'step 1 ok',
+    'compiling templates/go',
+    'undefined: PgHostBridge',
+    '##[error]buildx failed: exit code 1',
+    'Post job cleanup.',
+    'Removing credentials config',
+    'Cleaning up orphan processes',
+  ].join('\n');
+  const out = tailLines(text, 10);
+  assert.match(out, /undefined: PgHostBridge/);
+  assert.match(out, /##\[error\]buildx failed/);
+  assert.equal(out.includes('Post job cleanup'), false);
+  assert.equal(out.includes('orphan processes'), false);
+});
+
 test('formatCodeScanningAlerts and formatDependabotAlerts handle empty, null, and populated states', () => {
   assert.match(formatCodeScanningAlerts(null), /Unable to read/);
   assert.match(formatCodeScanningAlerts([]), /No open Code Scanning alerts/);

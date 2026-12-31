@@ -437,12 +437,20 @@ export async function deleteCoolifyWebhook(params: {
   }
 }
 
-export async function getCoolifyWebhookForDispatch(webhookId: number) {
+export async function getCoolifyWebhookForDispatch(
+  webhookId: number,
+  userId: number
+) {
   try {
     const [row] = await db
       .select()
       .from(coolifyWebhooks)
-      .where(eq(coolifyWebhooks.id, webhookId));
+      .where(
+        and(
+          eq(coolifyWebhooks.id, webhookId),
+          eq(coolifyWebhooks.userId, userId)
+        )
+      );
     return row ?? null;
   } catch (error) {
     console.error('Database query failed fetching webhook for dispatch:', error);

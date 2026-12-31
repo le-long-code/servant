@@ -465,7 +465,7 @@ final class PgManagerCore
         $query = is_array($req['query'] ?? null) ? $req['query'] : [];
         $body = is_array($req['body'] ?? null) && !array_is_list($req['body']) ? $req['body'] : [];
         $headers = is_array($req['headers'] ?? null) ? $req['headers'] : [];
-        $role = self::headerValue($headers, 'x-servant-mcp-role') ?: 'readonly';
+        $role = strtolower(trim(self::headerValue($headers, 'x-servant-mcp-role')));
         $confirm = self::headerValue($headers, 'x-servant-confirm') ?: (is_string($body['confirm'] ?? null) ? $body['confirm'] : '');
 
         try {
