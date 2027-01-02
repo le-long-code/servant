@@ -100,6 +100,7 @@ Five workflows under `.github/workflows/` automatically test all 9 server templa
 
 ## Documentation Index
 
+- [Agent Hub Compatibility Guide](./docs/AGENT_HUB_COMPATIBILITY.md) & [Project Manifest](./project-manifest.json)
 - [Client App Integration Tutorials (MCP, Plugins, Postgres, Media, Webhooks & TS Client)](./docs/CLIENT_APP_TUTORIALS.md)
 - [Multimedia Storage Guide (PostgreSQL `media` Schema + CAS / S3 + Magic-Byte Hardening)](./docs/MULTIMEDIA_STORAGE_GUIDE.md)
 - [GitHub Actions Testing Plan & Automation Guide](./docs/GITHUB_ACTIONS_TESTING_PLAN.md)

@@ -1,0 +1,245 @@
+{
+  "schema_version": "1.0",
+  "project_name": "SERVANT",
+  "display_title": "SERVANT \u2014 SERvers for Agent Native Teams",
+  "summary": "Multi-language minimal server templates (9 Stdlib & Production variants across Node.js, Python, Go, and PHP), V2.5 MCP endpoints, V3.0 zero-dependency Agent Hub companion (SQLite/FTS5, hybrid ZIP VFS, leased scheduler, CMS), PostgreSQL pg-manager plugins, Coolify Compose stacks, and CI/benchmark suites.",
+  "repository_url": "https://github.com/le-long-code/servant",
+  "visibility": "public",
+  "project_kind": "multi_runtime_template_suite",
+  "primary_language": "TypeScript",
+  "stack": [
+    "Next.js 15",
+    "React 19",
+    "TypeScript 5.9",
+    "Node.js 26 LTS / Fastify 5",
+    "Python 3.15 / FastAPI",
+    "Go 1.27 / Fiber v2 / wazero WASM",
+    "PHP 8.6 / FrankenPHP / PHP-FPM + Nginx",
+    "SQLite (node:sqlite DELETE mode + FTS5)",
+    "PostgreSQL 17",
+    "Docker / Coolify",
+    "MCP 2026-07-28 (templates) / 2025-03-26 (PapiHost hub)"
+  ],
+  "runtime": {
+    "release_version": "3.2.0",
+    "studio_next": "15.5.31",
+    "node_template": "26-alpine",
+    "python_template": "3.15-slim",
+    "go_template": "1.27-alpine",
+    "php_template": "8.6-alpine",
+    "agent_hub_companion_version": "3.0.0",
+    "template_mcp_version": "2.5.0",
+    "template_mcp_protocol": "2026-07-28",
+    "postgres_version": "17-alpine"
+  },
+  "agent_hub": {
+    "compatible": true,
+    "role": "companion_server",
+    "min_hub_version": "1.8.0",
+    "protocol_version": "2025-03-26",
+    "embedded_mcp_server": false,
+    "adopted_features": [
+      "project_profiles",
+      "typed_handoffs",
+      "project_scoped_inbox",
+      "schema_changelog",
+      "project_manifest_v1"
+    ],
+    "companion_standards": [
+      "project-manifest-json-agent-hub-repo-convention",
+      "cross-project-collaboration-protocol-profiles-typed-handoffs-watermark-i",
+      "strict-mcp-tool-argument-validation-and-canonical-tools-schema-hash",
+      "stateless-streamable-http-mcp-endpoint-security",
+      "ci-benchmark-ingest-sha256-timingsafe-auth-and-bounded-normalization",
+      "rolling-ci-bot-report-issue-with-redaction-and-secret-exclusion",
+      "companion-vs-embedded-vs-plugin-architecture-for-agent-native-servers"
+    ]
+  },
+  "entrypoints": {
+    "readme": "README.md",
+    "changelog": "CHANGELOG.md",
+    "compatibility_guide": "docs/AGENT_HUB_COMPATIBILITY.md",
+    "agent_hub_server": "templates/agent-hub/server.mjs",
+    "agent_hub_contract": "docs/agent-hub/agent-hub-contract.json",
+    "compose_stdlib": "docker-compose.coolify.yml",
+    "compose_production": "docker-compose.production.coolify.yml",
+    "compose_all": "docker-compose.all.coolify.yml",
+    "compose_postgres": "docker-compose.postgres.yml",
+    "ci_workflows": [
+      ".github/workflows/ci.yml",
+      ".github/workflows/servers-smoke.yml",
+      ".github/workflows/stack-smoke.yml",
+      ".github/workflows/remote-coolify-smoke.yml",
+      ".github/workflows/benchmarks.yml",
+      ".github/workflows/bot-report.yml"
+    ]
+  },
+  "docs_index": [
+    {
+      "path": "README.md",
+      "doc_type": "readme",
+      "title": "SERVANT README",
+      "sha256": "bf1a14faf5200de307ef23e715b4471bf78cca92b35e704e8c5b204f8e994784"
+    },
+    {
+      "path": "CHANGELOG.md",
+      "doc_type": "changelog",
+      "title": "Changelog (through v3.2.0)",
+      "sha256": "9f11455cbc2f8e7d60c1ab54e52a95922a1a485786c7abd4e7e73b8126f3be0a"
+    },
+    {
+      "path": "docs/AGENT_HUB_COMPATIBILITY.md",
+      "doc_type": "agent_hub_guide",
+      "title": "Agent Hub Compatibility Guide",
+      "sha256": "fc75ab96ad63a3a2922295704c84a86fe0b630f21ecae0f8a2e3a19a321d721e"
+    },
+    {
+      "path": "docs/AGENT_HUB_V3_PLAN.md",
+      "doc_type": "architecture",
+      "title": "V3.0 Agent Companion Service Plan",
+      "sha256": "585e4e11b434f6278d447fa4e97cc0d0e22f004ee94703b6b835875173d6b44a"
+    },
+    {
+      "path": "docs/V3_LANGUAGE_AND_ARCHITECTURE_GUIDE.md",
+      "doc_type": "architecture",
+      "title": "V3.0 Language & Architecture Guide",
+      "sha256": "08319436dbb1a315c20a3d3f2c6a427980058cba22c6291fd5c4b49ff69e8695"
+    },
+    {
+      "path": "docs/MCP_ECOSYSTEM.md",
+      "doc_type": "protocol",
+      "title": "MCP Ecosystem Specification (V2.5 & V3.0)",
+      "sha256": "7bb286e75825c50900697a7367793a3a2d4ca91b02aeedb251d6afc2aad0be67"
+    },
+    {
+      "path": "docs/PLUGIN_ECOSYSTEM.md",
+      "doc_type": "architecture",
+      "title": "Dynamic ZIP Plugin Ecosystem",
+      "sha256": "ed0731e8782b27fb20f0878156860a8a12afcb63fdea7cef5c168f7fd9611c26"
+    },
+    {
+      "path": "docs/PG_PLUGIN_ECOSYSTEM_PLAN.md",
+      "doc_type": "database",
+      "title": "PostgreSQL Full-CRUD & Benchmark Plugin Plan",
+      "sha256": "3d400e5c861a415cd457006abd45bef904656443aa2fcbb1380a73b570e9ef14"
+    },
+    {
+      "path": "docs/MULTIMEDIA_STORAGE_GUIDE.md",
+      "doc_type": "storage",
+      "title": "Multimedia Storage Guide (PostgreSQL + CAS / S3)",
+      "sha256": "499ec478d827cbf2bbdbd8fd4998d1f8dbfe866f824bb8fcba4bb64a1ae3f4e2"
+    },
+    {
+      "path": "docs/CLIENT_APP_TUTORIALS.md",
+      "doc_type": "guide",
+      "title": "Client App Integration Tutorials",
+      "sha256": "faa68844bcf25b1738f8a9306f6944d474c4ba4c734dc667ef19a61a1136e59c"
+    },
+    {
+      "path": "docs/GITHUB_ACTIONS_TESTING_PLAN.md",
+      "doc_type": "ci",
+      "title": "GitHub Actions Testing Plan & Automation Guide",
+      "sha256": "edf41b0caf09968f307e9fa3da6c77c099203b872be0029726d04198506a630e"
+    },
+    {
+      "path": "docs/COOLIFY_DEPLOY.md",
+      "doc_type": "deployment",
+      "title": "Coolify Deployment Guide",
+      "sha256": "79e559f7da24d549660dbb1cf5092825678d1e68019230a782f5e2980c7ca5bb"
+    },
+    {
+      "path": "docs/COOLIFY_ALL_SERVERS_TESTING.md",
+      "doc_type": "deployment",
+      "title": "Coolify All-Servers Testing Guide",
+      "sha256": "e36897e2db7d7b977b859484be4bb72612429b5a73b652fd92bf6f7f28e344b7"
+    },
+    {
+      "path": "docs/BENCHMARKING.md",
+      "doc_type": "benchmark",
+      "title": "Benchmarking Methodology",
+      "sha256": "c57355855c81613608e24edf4e893216b400a1e762ed01fe8f5697791aa4cf02"
+    },
+    {
+      "path": "docs/agent-hub/agent-hub-contract.json",
+      "doc_type": "contract",
+      "title": "Agent Hub V3.0 Contract",
+      "sha256": "0100114b9dd6c95782b6dd17e47ac5e3d589e2b4aaedde8432c8d2dfe4d99b87"
+    },
+    {
+      "path": "docs/mcp-contract/mcp-fixtures.json",
+      "doc_type": "contract",
+      "title": "MCP V2.5 Contract Fixtures",
+      "sha256": "21150c4f0cfb95f2ce134fba19296db33b56600099c9a34271e152d51d44f540"
+    },
+    {
+      "path": "docs/mcp-contract/mcp-request.schema.json",
+      "doc_type": "contract",
+      "title": "MCP Request JSON Schema",
+      "sha256": "a61c2ba7da404c1239df43546ef5e3624f4959fd979a1c9ba6b02d46c51541a5"
+    },
+    {
+      "path": "docs/plugin-contract/manifest.schema.json",
+      "doc_type": "contract",
+      "title": "Plugin Manifest JSON Schema",
+      "sha256": "76fd676e1efdb6fcc1915b1df69b95aae4ea5d4d2c9f6daa66000c3e5a85ee78"
+    },
+    {
+      "path": "docs/plugin-contract/openapi.json",
+      "doc_type": "contract",
+      "title": "Plugin Manager OpenAPI Spec",
+      "sha256": "41afcb4e7d2885a6f45b3889326d8e47d22668228c21f728f6c329ccb6355ff5"
+    },
+    {
+      "path": "docs/plugin-contract/registry.schema.json",
+      "doc_type": "contract",
+      "title": "Plugin Registry JSON Schema",
+      "sha256": "e01858ab790fa042e24c51816a603255a2f0c61b7de2d09756681e05dcd77d87"
+    },
+    {
+      "path": "docs/db-contract/pg-manager-contract.json",
+      "doc_type": "contract",
+      "title": "PostgreSQL Manager Plugin Contract",
+      "sha256": "97eebfe98792493d24a0f32615325fb81af3a65810f3bbe556f0c5ce149c99c9"
+    },
+    {
+      "path": "docs/media-contract/media-contract.json",
+      "doc_type": "contract",
+      "title": "Multimedia Storage Contract",
+      "sha256": "3fb0c518a98b3ce6df6e45cfbbdd4a3e2ba2763b9563173094c2408530040695"
+    }
+  ],
+  "data_schemas": [
+    "docs/agent-hub/agent-hub-contract.json",
+    "docs/mcp-contract/mcp-request.schema.json",
+    "docs/mcp-contract/mcp-fixtures.json",
+    "docs/plugin-contract/manifest.schema.json",
+    "docs/plugin-contract/registry.schema.json",
+    "docs/plugin-contract/openapi.json",
+    "docs/db-contract/pg-manager-contract.json",
+    "docs/media-contract/media-contract.json"
+  ],
+  "security_invariants": [
+    "Fail closed (503) when MCP_TOKEN, ADMIN_TOKEN, PG_ADMIN_TOKEN, or ingest secrets are unset.",
+    "Hash both Bearer tokens with SHA-256 before constant-time timingSafeEqual comparison.",
+    "Strip authorization, cookie, proxy-authorization, x-admin-token, and spoofed role headers before plugin dispatch.",
+    "Enforce Zip Slip, symlink, encrypted-entry, compression-ratio (>100x), and env-capped byte/entry limits on ZIP uploads and VFS mounts.",
+    "Validate SSRF protections (HTTPS/allowlist, DNS IP pinning) for outbound webhooks and signed S3/CAS endpoints.",
+    "Exclude Secret Scanning alerts and redact tokens/DSNs/API keys from rolling CI bot reports and sanitized ring logs.",
+    "Keep project-manifest.json and docs strictly free of API keys, bearer tokens, private URLs, and personal email addresses."
+  ],
+  "verification_commands": [
+    "node --test templates/agent-hub/agent-hub.test.mjs",
+    "node --test templates/plugins/pg-manager-node/pg-core.test.mjs",
+    "python3 -m unittest templates/plugins/pg-manager-python/test_pg_core.py",
+    "node --test scripts/export-bot-report.test.mjs",
+    "./scripts/test-plugins.sh",
+    "./scripts/test-mcp.sh",
+    "./scripts/bench-postgres.sh"
+  ],
+  "limitations": [
+    "Next.js Studio web app is a workbench UI and does not host an embedded inbound MCP server.",
+    "Go WASM, PHP SAPI, and full docker-compose.all.coolify.yml smoke checks require Docker (automated in GitHub Actions).",
+    "templates/agent-hub uses embedded node:sqlite DELETE mode by default; external PostgreSQL is wired via optional DATABASE_URL contract."
+  ],
+  "updated_at": "2027-01-02T08:52:00Z"
+}
