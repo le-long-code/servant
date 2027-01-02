@@ -47,6 +47,10 @@ MUTATING_CTE_RE = re.compile(
     re.IGNORECASE,
 )
 INTO_RE = re.compile(r"\bINTO\b", re.IGNORECASE)
+ROW_LOCK_RE = re.compile(
+    r"\b(?:FOR\s+(?:NO\s+KEY\s+UPDATE|UPDATE|KEY\s+SHARE|SHARE)|LOCK\s+IN\s+SHARE\s+MODE)\b",
+    re.IGNORECASE,
+)
 LEADING_WORDS_RE = re.compile(r"^[A-Za-z_]+(?:\s+[A-Za-z_]+)?")
 DOLLAR_TAG_RE = re.compile(r"^\$([A-Za-z_][A-Za-z0-9_]*)?\$")
 
@@ -174,6 +178,12 @@ def validate_sql_statement(raw_sql: Any, *, read_only: bool = False) -> dict[str
             raise PgPluginError(400, "WRITE_SQL_FORBIDDEN", "SELECT ... INTO is not allowed on /sql")
         if first == "EXPLAIN" and MUTATING_CTE_RE.search(stripped):
             raise PgPluginError(400, "WRITE_SQL_FORBIDDEN", "EXPLAIN wrapping a mutating or DDL statement is not allowed on /sql")
+        if ROW_LOCK_RE.search(stripped):
+            raise PgPluginError(
+                400,
+                "READ_ONLY_SQL_VIOLATION" if read_only else "WRITE_SQL_FORBIDDEN",
+                "Row-locking clauses (FOR UPDATE/SHARE) are not allowed on /sql",
+            )
         return {"sql": sql, "kind": "readonly", "readOnly": bool(read_only)}
 
     if first in DDL_SQL_KEYWORDS:

@@ -1670,3 +1670,75 @@ test('MOBANT sync parity: vfs_changes, batch stat/presign, revocable shares, quo
   assert.equal(fs.existsSync(hub.vfsStore.blobPathForHash(shaB)), true);
 });
 
+test('strict MCP tool schema validation sets additionalProperties: false and rejects unknown/missing keys', async (t) => {
+  const dir = makeTempDir();
+  const hub = createAgentHubServer({
+    dataDir: dir,
+    port: 0,
+    mcpToken: 'op-current',
+    mcpReadonlyToken: 'ro-token',
+    signingSecret: 'strict-schema-secret-123456',
+  });
+  const addr = await hub.start();
+  t.after(async () => {
+    await hub.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  // Every advertised tool schema enforces additionalProperties: false.
+  const listRes = await rpc(baseUrl, 'tools/list', {}, { token: 'ro-token' });
+  assert.equal(listRes.status, 200);
+  const tools = listRes.json.result.tools;
+  assert.equal(tools.length, 39);
+  for (const tool of tools) {
+    assert.equal(tool.inputSchema.type, 'object', `${tool.name} inputSchema.type`);
+    assert.equal(tool.inputSchema.additionalProperties, false, `${tool.name} must set additionalProperties: false`);
+  }
+  const presignBatch = tools.find((tool) => tool.name === 'vfs_presign_upload_batch');
+  assert.equal(presignBatch.inputSchema.properties.items.items.additionalProperties, false);
+
+  // Unknown top-level key rejected with -32602 / VALIDATION_ERROR and key diagnostics.
+  const unknownKey = await callTool(baseUrl, 'vfs_stat', { path: 'a.txt', bogusFlag: true }, 'ro-token');
+  assert.equal(unknownKey.error.code, -32602);
+  assert.equal(unknownKey.error.data.code, 'VALIDATION_ERROR');
+  assert.equal(unknownKey.error.data.tool, 'vfs_stat');
+  assert.deepEqual(unknownKey.error.data.unexpected_keys, ['bogusFlag']);
+  assert.ok(unknownKey.error.data.allowed_keys.includes('path'));
+
+  // Missing required key rejected with -32602 / VALIDATION_ERROR.
+  const missingKey = await callTool(baseUrl, 'memory_get', {}, 'ro-token');
+  assert.equal(missingKey.error.code, -32602);
+  assert.equal(missingKey.error.data.code, 'VALIDATION_ERROR');
+  assert.deepEqual(missingKey.error.data.missing_keys, ['key']);
+
+  // Nested unknown key inside vfs_presign_upload_batch.items[] rejected.
+  const badNested = await callTool(baseUrl, 'vfs_presign_upload_batch', {
+    items: [{ path: 'notes/a.txt', extraField: 123 }],
+  });
+  assert.equal(badNested.error.code, -32602);
+  assert.equal(badNested.error.data.code, 'VALIDATION_ERROR');
+  assert.equal(badNested.error.data.field, 'items[0]');
+  assert.deepEqual(badNested.error.data.unexpected_keys, ['extraField']);
+
+  // Nested missing required key inside vfs_presign_upload_batch.items[] rejected.
+  const missingNested = await callTool(baseUrl, 'vfs_presign_upload_batch', {
+    items: [{ mimeType: 'text/plain' }],
+  });
+  assert.equal(missingNested.error.code, -32602);
+  assert.equal(missingNested.error.data.code, 'VALIDATION_ERROR');
+  assert.equal(missingNested.error.data.field, 'items[0]');
+  assert.deepEqual(missingNested.error.data.missing_keys, ['path']);
+
+  // Non-object arguments rejected.
+  const badType = await callTool(baseUrl, 'hub_whoami', ['not-an-object'], 'ro-token');
+  assert.equal(badType.error.code, -32602);
+  assert.equal(badType.error.data.code, 'VALIDATION_ERROR');
+
+  // Read-only token calling mutating tool with unknown key still returns READ_ONLY_TOKEN (no schema probe).
+  const roProbe = await callTool(baseUrl, 'vfs_put', { path: 'a.txt', probe: true }, 'ro-token');
+  assert.equal(roProbe.error.code, -32004);
+  assert.equal(roProbe.error.data.code, 'READ_ONLY_TOKEN');
+});
+
+

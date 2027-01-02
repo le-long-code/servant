@@ -102,6 +102,7 @@ final class PgManagerCore
 
     private const string MUTATING_CTE_RE = '/\b(INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|TRUNCATE|GRANT|REVOKE|COPY|CALL|DO|SET|RESET|LOCK|EXECUTE|PREPARE|DEALLOCATE|INTO)\b/i';
     private const string INTO_RE = '/\bINTO\b/i';
+    private const string ROW_LOCK_RE = '/\b(?:FOR\s+(?:NO\s+KEY\s+UPDATE|UPDATE|KEY\s+SHARE|SHARE)|LOCK\s+IN\s+SHARE\s+MODE)\b/i';
     private const string LEADING_WORDS_RE = '/^[A-Za-z_]+(?:\s+[A-Za-z_]+)?/';
     private const string DOLLAR_TAG_RE = '/^\$([A-Za-z_][A-Za-z0-9_]*)?\$/';
 
@@ -272,6 +273,13 @@ final class PgManagerCore
             }
             if ($first === 'EXPLAIN' && preg_match(self::MUTATING_CTE_RE, $stripped) === 1) {
                 throw new PgPluginError(400, 'WRITE_SQL_FORBIDDEN', 'EXPLAIN wrapping a mutating or DDL statement is not allowed on /sql');
+            }
+            if (preg_match(self::ROW_LOCK_RE, $stripped) === 1) {
+                throw new PgPluginError(
+                    400,
+                    $readOnly ? 'READ_ONLY_SQL_VIOLATION' : 'WRITE_SQL_FORBIDDEN',
+                    'Row-locking clauses (FOR UPDATE/SHARE) are not allowed on /sql'
+                );
             }
             return ['sql' => $sql, 'kind' => 'readonly', 'readOnly' => $readOnly];
         }

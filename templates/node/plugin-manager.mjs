@@ -1035,14 +1035,17 @@ export function createPluginManager(options = {}) {
     assertValidIdParam(pluginId);
 
     return runExclusive(async () => {
-      const record = registry.plugins[pluginId];
+      const record = Object.hasOwn(registry.plugins, pluginId) ? registry.plugins[pluginId] : undefined;
       if (!record) {
         throw new PluginHttpError(404, 'PLUGIN_NOT_FOUND', `Plugin "${pluginId}" is not installed`);
       }
 
       const versions = Object.keys(record.versions || {});
       const targetVersion = requestedVersion || record.activeVersion || versions[versions.length - 1];
-      const versionRecord = targetVersion ? record.versions[targetVersion] : undefined;
+      const versionRecord =
+        targetVersion && record.versions && Object.hasOwn(record.versions, targetVersion)
+          ? record.versions[targetVersion]
+          : undefined;
       if (!versionRecord) {
         throw new PluginHttpError(
           404,
@@ -1082,7 +1085,7 @@ export function createPluginManager(options = {}) {
     assertValidIdParam(pluginId);
 
     return runExclusive(async () => {
-      const record = registry.plugins[pluginId];
+      const record = Object.hasOwn(registry.plugins, pluginId) ? registry.plugins[pluginId] : undefined;
       if (!record) {
         throw new PluginHttpError(404, 'PLUGIN_NOT_FOUND', `Plugin "${pluginId}" is not installed`);
       }

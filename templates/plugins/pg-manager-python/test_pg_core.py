@@ -144,6 +144,11 @@ class PgManagerPythonTests(unittest.TestCase):
             ("/* sneaky */ WITH u AS (UPDATE items SET x = 1 RETURNING *) SELECT * FROM u", "WRITABLE_CTE_FORBIDDEN"),
             ("-- line comment\n/* /* nested */ */\nWITH i AS (INSERT INTO items VALUES (1) RETURNING *) SELECT * FROM i", "WRITABLE_CTE_FORBIDDEN"),
             ("/* comment */ SELECT * FROM items INTO backup_items", "WRITE_SQL_FORBIDDEN"),
+            ("SELECT * FROM items FOR UPDATE", "WRITE_SQL_FORBIDDEN"),
+            ("SELECT * FROM items FOR NO KEY UPDATE", "WRITE_SQL_FORBIDDEN"),
+            ("SELECT * FROM items FOR SHARE", "WRITE_SQL_FORBIDDEN"),
+            ("SELECT * FROM items FOR KEY SHARE", "WRITE_SQL_FORBIDDEN"),
+            ("SELECT * FROM items LOCK IN SHARE MODE", "WRITE_SQL_FORBIDDEN"),
             ("EXPLAIN ANALYZE DELETE FROM items", "WRITE_SQL_FORBIDDEN"),
             ("/* bypass */ SET statement_timeout = 0", "SQL_NOT_ALLOWED"),
             ("-- bypass\nALTER SYSTEM SET shared_buffers = '1GB'", "SQL_NOT_ALLOWED"),
@@ -156,6 +161,10 @@ class PgManagerPythonTests(unittest.TestCase):
             res = run_sql({"sql": sql})
             self.assertEqual(res["status"], 400, f"expected 400 for: {sql}")
             self.assertEqual(res["body"]["code"], expected_code, f"expected {expected_code} for: {sql}, got {res['body']['code']}")
+
+        ro_lock = run_sql({"sql": "SELECT * FROM items FOR UPDATE", "readOnly": True})
+        self.assertEqual(ro_lock["status"], 400)
+        self.assertEqual(ro_lock["body"]["code"], "READ_ONLY_SQL_VIOLATION")
 
         ro_ddl = run_sql({"sql": "/* ok */ CREATE TABLE temp_items (id int)", "readOnly": True})
         self.assertEqual(ro_ddl["status"], 400)

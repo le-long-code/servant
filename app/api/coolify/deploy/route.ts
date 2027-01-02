@@ -5,7 +5,10 @@ import {
   getOrCreateUser,
   recordDeploymentLog,
 } from '../../../../src/db/queries.ts';
-import { resolveAndValidateWebhookUrl } from '../../../../src/lib/webhook-security.ts';
+import {
+  resolveAndValidateWebhookUrl,
+  sendPinnedWebhookPost,
+} from '../../../../src/lib/webhook-security.ts';
 
 function sanitizeResponseText(raw: string): string {
   return raw.replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 280);
@@ -76,8 +79,7 @@ export async function POST(req: NextRequest) {
     let responseExcerpt = '';
 
     try {
-      const response = await fetch(urlCheck.normalizedUrl, {
-        method: 'POST',
+      const response = await sendPinnedWebhookPost(urlCheck, {
         headers,
         body: JSON.stringify({
           source: 'servant',
@@ -86,14 +88,14 @@ export async function POST(req: NextRequest) {
           runId,
           triggeredAt: new Date().toISOString(),
         }),
-        redirect: 'manual',
-        signal: AbortSignal.timeout(8000),
+        timeoutMs: 8000,
+        maxResponseBytes: 16 * 1024,
       });
 
       httpStatus = response.status;
-      const rawText = await response.text();
       responseExcerpt =
-        sanitizeResponseText(rawText) || `HTTP ${response.status} ${response.statusText}`;
+        sanitizeResponseText(response.bodyText) ||
+        `HTTP ${response.status} ${response.statusText}`;
       outcome = response.ok ? 'triggered' : 'failed';
     } catch (fetchErr) {
       httpStatus = 0;

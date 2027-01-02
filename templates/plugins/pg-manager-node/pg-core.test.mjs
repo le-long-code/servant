@@ -232,6 +232,11 @@ test('/sql guard blocks comment obfuscation, writable CTEs, stacked queries, SEL
     ['/* sneaky */ WITH u AS (UPDATE items SET x = 1 RETURNING *) SELECT * FROM u', 'WRITABLE_CTE_FORBIDDEN'],
     ['-- line comment\n/* /* nested */ */\nWITH i AS (INSERT INTO items VALUES (1) RETURNING *) SELECT * FROM i', 'WRITABLE_CTE_FORBIDDEN'],
     ['/* comment */ SELECT * FROM items INTO backup_items', 'WRITE_SQL_FORBIDDEN'],
+    ['SELECT * FROM items FOR UPDATE', 'WRITE_SQL_FORBIDDEN'],
+    ['SELECT * FROM items FOR NO KEY UPDATE', 'WRITE_SQL_FORBIDDEN'],
+    ['SELECT * FROM items FOR SHARE', 'WRITE_SQL_FORBIDDEN'],
+    ['SELECT * FROM items FOR KEY SHARE', 'WRITE_SQL_FORBIDDEN'],
+    ['SELECT * FROM items LOCK IN SHARE MODE', 'WRITE_SQL_FORBIDDEN'],
     ['EXPLAIN ANALYZE DELETE FROM items', 'WRITE_SQL_FORBIDDEN'],
     ['/* bypass */ SET statement_timeout = 0', 'SQL_NOT_ALLOWED'],
     ['-- bypass\nALTER SYSTEM SET shared_buffers = \'1GB\'', 'SQL_NOT_ALLOWED'],
@@ -245,6 +250,11 @@ test('/sql guard blocks comment obfuscation, writable CTEs, stacked queries, SEL
     assert.equal(res.status, 400, `expected 400 for: ${sql}`);
     assert.equal(res.body.code, expectedCode, `expected ${expectedCode} for: ${sql}, got ${res.body.code}`);
   }
+
+  // Row-locking clauses also rejected with READ_ONLY_SQL_VIOLATION in readOnly mode
+  const roLock = await runSql({ sql: 'SELECT * FROM items FOR UPDATE', readOnly: true });
+  assert.equal(roLock.status, 400);
+  assert.equal(roLock.body.code, 'READ_ONLY_SQL_VIOLATION');
 
   // DDL rejected in readOnly mode
   const roDdl = await runSql({ sql: '/* ok */ CREATE TABLE temp_items (id int)', readOnly: true });

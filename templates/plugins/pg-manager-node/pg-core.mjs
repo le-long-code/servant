@@ -44,6 +44,7 @@ const DSN_RE = /postgres(ql)?:\/\/[^\s'"]+/gi;
 const READONLY_SQL_KEYWORDS = new Set(['SELECT', 'WITH', 'VALUES', 'TABLE', 'SHOW', 'EXPLAIN']);
 const DDL_SQL_KEYWORDS = new Set(['CREATE', 'ALTER', 'DROP', 'ANALYZE', 'REINDEX', 'COMMENT', 'VACUUM', 'CLUSTER']);
 const MUTATING_CTE_RE = /\b(INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|TRUNCATE|GRANT|REVOKE|COPY|CALL|DO|SET|RESET|LOCK|EXECUTE|PREPARE|DEALLOCATE|INTO)\b/i;
+const ROW_LOCK_RE = /\b(?:FOR\s+(?:NO\s+KEY\s+UPDATE|UPDATE|KEY\s+SHARE|SHARE)|LOCK\s+IN\s+SHARE\s+MODE)\b/i;
 const DOLLAR_TAG_RE = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/;
 
 function isIdentChar(ch) {
@@ -208,6 +209,13 @@ export function validateSqlStatement(rawSql, { readOnly = false } = {}) {
     }
     if (first === 'EXPLAIN' && MUTATING_CTE_RE.test(stripped)) {
       throw new PgPluginError(400, 'WRITE_SQL_FORBIDDEN', 'EXPLAIN wrapping a mutating or DDL statement is not allowed on /sql');
+    }
+    if (ROW_LOCK_RE.test(stripped)) {
+      throw new PgPluginError(
+        400,
+        readOnly ? 'READ_ONLY_SQL_VIOLATION' : 'WRITE_SQL_FORBIDDEN',
+        'Row-locking clauses (FOR UPDATE/SHARE) are not allowed on /sql'
+      );
     }
     return { sql, kind: 'readonly', readOnly: Boolean(readOnly) };
   }

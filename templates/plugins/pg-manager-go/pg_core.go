@@ -55,6 +55,7 @@ var (
 	}
 	pgMutatingCTERe  = regexp.MustCompile(`(?i)\b(INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|TRUNCATE|GRANT|REVOKE|COPY|CALL|DO|SET|RESET|LOCK|EXECUTE|PREPARE|DEALLOCATE|INTO)\b`)
 	pgIntoRe         = regexp.MustCompile(`(?i)\bINTO\b`)
+	pgRowLockRe      = regexp.MustCompile(`(?i)\b(?:FOR\s+(?:NO\s+KEY\s+UPDATE|UPDATE|KEY\s+SHARE|SHARE)|LOCK\s+IN\s+SHARE\s+MODE)\b`)
 	pgLeadingWordsRe = regexp.MustCompile(`^[A-Za-z_]+(?:\s+[A-Za-z_]+)?`)
 	pgDollarTagRe    = regexp.MustCompile(`^\$([A-Za-z_][A-Za-z0-9_]*)?\$`)
 )
@@ -237,6 +238,13 @@ func validateSQLStatement(rawSQL string, readOnly bool) (validatedSQL, error) {
 		}
 		if first == "EXPLAIN" && pgMutatingCTERe.MatchString(stripped) {
 			return validatedSQL{}, newPgErr(400, "WRITE_SQL_FORBIDDEN", "EXPLAIN wrapping a mutating or DDL statement is not allowed on /sql")
+		}
+		if pgRowLockRe.MatchString(stripped) {
+			code := "WRITE_SQL_FORBIDDEN"
+			if readOnly {
+				code = "READ_ONLY_SQL_VIOLATION"
+			}
+			return validatedSQL{}, newPgErr(400, code, "Row-locking clauses (FOR UPDATE/SHARE) are not allowed on /sql")
 		}
 		return validatedSQL{SQL: sqlText, Kind: "readonly", ReadOnly: readOnly}, nil
 	}

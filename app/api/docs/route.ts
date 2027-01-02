@@ -28,6 +28,8 @@ const DOC_FILES = [
   { id: 'client-app-tutorials', title: 'Client App Integration Tutorials', path: 'docs/CLIENT_APP_TUTORIALS.md' },
   { id: 'multimedia-storage-guide', title: 'Multimedia Storage Guide', path: 'docs/MULTIMEDIA_STORAGE_GUIDE.md' },
   { id: 'media-contract', title: 'Multimedia Contract (JSON)', path: 'docs/media-contract/media-contract.json' },
+  { id: 'agent-hub-compatibility', title: 'Agent Hub Compatibility Guide', path: 'docs/AGENT_HUB_COMPATIBILITY.md' },
+  { id: 'project-manifest', title: 'Project Manifest (JSON)', path: 'project-manifest.json' },
 ];
 
 export async function GET() {
