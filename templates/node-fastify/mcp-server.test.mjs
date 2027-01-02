@@ -86,7 +86,7 @@ test('node-fastify mcp handler enforces auth, origin, size caps, and plugin tool
       'calc-svc',
       '1.0.0',
       [{ method: 'GET', path: '/items/:id' }],
-      `export default async function handle(req) {
+      `export async function handle(req) {
         return { status: 200, body: { path: req.path, hasAdmin: 'x-admin-token' in (req.headers || {}) } };
       }`
     );

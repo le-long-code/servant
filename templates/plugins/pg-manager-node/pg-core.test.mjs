@@ -142,7 +142,18 @@ test('Node MCP server enforces 3-tier PG_ADMIN_TOKEN and requiresConfirm guards'
         revision: 1,
         plugins: [{ id: manifest.id, version: manifest.version, status: 'active', routes: manifest.routes }],
       }),
-      dispatch: async (_id, req) => handlePgRequest(req, pools),
+      dispatch: async (_id, req) => {
+        const headers = { ...(req.headers || {}) };
+        if (req.trustedHeaders && typeof req.trustedHeaders === 'object') {
+          if (typeof req.trustedHeaders['x-servant-mcp-role'] === 'string') {
+            headers['x-servant-mcp-role'] = req.trustedHeaders['x-servant-mcp-role'];
+          }
+          if (typeof req.trustedHeaders['x-servant-confirm'] === 'string') {
+            headers['x-servant-confirm'] = req.trustedHeaders['x-servant-confirm'];
+          }
+        }
+        return handlePgRequest({ ...req, headers }, pools);
+      },
     },
     getMcpToken: () => 'op-tok',
     getMcpTokenPrevious: () => '',

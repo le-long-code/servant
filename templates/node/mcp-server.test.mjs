@@ -213,7 +213,7 @@ test('node /mcp enforces fail-closed MCP_TOKEN, Origin guard, methods, and auto-
       'echo-tool',
       '1.0.0',
       [{ method: 'POST', path: '/echo' }],
-      `export default async function handle(req) {
+      `export async function handle(req) {
         return {
           status: 200,
           body: {
