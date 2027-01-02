@@ -1506,3 +1506,167 @@ test('POST /vfs/presign-upload returns AWS SigV4 presigned URL when S3Compatible
     (err) => err.status === 415 && err.code === 'ACTIVE_CONTENT_BLOCKED'
   );
 });
+
+test('MOBANT sync parity: vfs_changes, batch stat/presign, revocable shares, quotas & toolsSchemaHash', async (t) => {
+  const dir = makeTempDir();
+  const hub = createAgentHubServer({
+    dataDir: dir,
+    port: 0,
+    mcpToken: 'op-current',
+    mcpReadonlyToken: 'ro-token',
+    signingSecret: 'mobant-share-secret',
+    maxFileBytes: 10 * 1024 * 1024,
+    workspaceQuotaBytes: 50 * 1024 * 1024,
+  });
+  const addr = await hub.start();
+  t.after(async () => {
+    await hub.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  // Quotas resource & consistent toolsSchemaHash
+  const health = await (await fetch(`${baseUrl}/health`)).json();
+  const quotasRes = await rpc(baseUrl, 'resources/read', { uri: 'servant://hub/quotas' }, { token: 'ro-token' });
+  assert.equal(quotasRes.status, 200);
+  const quotas = JSON.parse(quotasRes.json.result.contents[0].text);
+  assert.equal(quotas.maxSingleFileBytes, 10 * 1024 * 1024);
+  assert.equal(quotas.max_single_file_bytes, 10 * 1024 * 1024);
+  assert.equal(quotas.workspaceQuotaBytes, 50 * 1024 * 1024);
+  assert.ok(Array.isArray(quotas.disallowedExtensions) && quotas.disallowedExtensions.includes('.php'));
+  assert.equal(quotas.syncCapabilities.deltaChanges, true);
+  assert.equal(quotas.syncCapabilities.revocableShares, true);
+  assert.equal(quotas.namespaceConvention, '<app>/workspaces/<workspaceId>/files/<relativePath>');
+  assert.match(quotas.toolsSchemaHash, /^[a-f0-9]{64}$/);
+  assert.equal(quotas.toolsSchemaHash, health.toolsSchemaHash);
+
+  const who = await callTool(baseUrl, 'hub_whoami', {}, 'op-current');
+  assert.equal(who.result.structuredContent.toolsSchemaHash, health.toolsSchemaHash);
+
+  // Readonly token blocked on mutating share/batch presign tools
+  for (const [toolName, args] of [
+    ['vfs_share_create', { path: 'a.txt' }],
+    ['vfs_share_revoke', { shareId: 'shr_000000000000' }],
+    ['vfs_presign_upload_batch', { items: [{ path: 'a.txt' }] }],
+  ]) {
+    const blocked = await callTool(baseUrl, toolName, args, 'ro-token');
+    assert.equal(blocked.error.code, -32004);
+    assert.equal(blocked.error.data.code, 'READ_ONLY_TOKEN');
+  }
+
+  // App-neutral MOBANT namespacing
+  const pathA = 'mobant/workspaces/tablet-1/files/notes/alpha.md';
+  const pathB = 'mobant/workspaces/tablet-1/files/media/pixel.png';
+  const pngBuf = Buffer.from(
+    '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+    'hex'
+  );
+  const putA = await callTool(baseUrl, 'vfs_put', { path: pathA, content: 'hello mobant sync', mimeType: 'text/markdown' });
+  const putB = await callTool(baseUrl, 'vfs_put', { path: pathB, contentBase64: pngBuf.toString('base64'), mimeType: 'image/png' });
+  const shaA = putA.result.structuredContent.sha256;
+  const shaB = putB.result.structuredContent.sha256;
+  assert.match(shaA, /^[a-f0-9]{64}$/);
+  assert.match(shaB, /^[a-f0-9]{64}$/);
+
+  // Initial delta feed
+  const ch1 = (await callTool(baseUrl, 'vfs_changes', { prefix: 'mobant/workspaces/tablet-1/files/' }, 'ro-token')).result.structuredContent;
+  assert.equal(ch1.changes.length, 2);
+  assert.equal(ch1.changes[0].op, 'upsert');
+  assert.equal(ch1.changes[0].path, pathA);
+  assert.equal(ch1.changes[1].path, pathB);
+  assert.match(ch1.nextCursor, /^seq:\d+$/);
+
+  // Soft-delete emits tombstone on next delta cursor
+  await callTool(baseUrl, 'vfs_delete', { path: pathA });
+  const ch2 = (await callTool(baseUrl, 'vfs_changes', { prefix: 'mobant/workspaces/tablet-1/files/', sinceCursor: ch1.nextCursor }, 'ro-token')).result.structuredContent;
+  assert.equal(ch2.changes.length, 1);
+  assert.equal(ch2.changes[0].op, 'delete');
+  assert.equal(ch2.changes[0].path, pathA);
+  assert.equal(ch2.changes[0].sha256, null);
+
+  const chNoDel = (await callTool(baseUrl, 'vfs_changes', { prefix: 'mobant/', sinceCursor: ch1.nextCursor, includeDeleted: false }, 'ro-token')).result.structuredContent;
+  assert.equal(chNoDel.changes.length, 0);
+
+  // Invalid cursor rejected cleanly
+  const badCur = await callTool(baseUrl, 'vfs_changes', { sinceCursor: 'not-a-cursor' }, 'ro-token');
+  assert.equal(badCur.result.isError, true);
+  assert.equal(badCur.result.structuredContent.error.code, 'INVALID_CURSOR');
+
+  // Batch stat verifies exact SHA-256 ETag in one round-trip
+  const batchStat = (await callTool(baseUrl, 'vfs_stat_batch', { paths: [pathB, pathA, '../escape'] }, 'ro-token')).result.structuredContent;
+  assert.equal(batchStat.count, 3);
+  assert.equal(batchStat.items[0].exists, true);
+  assert.equal(batchStat.items[0].sha256, shaB);
+  assert.equal(batchStat.items[0].etag, `"sha256-${shaB}"`);
+  assert.equal(batchStat.items[1].exists, false);
+  assert.equal(batchStat.items[2].error, 'INVALID_PATH');
+
+  // Batch presign upload & download
+  const batchUp = (await callTool(baseUrl, 'vfs_presign_upload_batch', {
+    items: [
+      { path: 'mobant/workspaces/tablet-1/files/new.txt', mimeType: 'text/plain' },
+      { path: 'mobant/workspaces/tablet-1/files/xss.svg', mimeType: 'image/svg+xml' },
+    ],
+  })).result.structuredContent;
+  assert.equal(batchUp.items[0].ok, true);
+  assert.equal(batchUp.items[1].ok, false);
+  assert.equal(batchUp.items[1].error, 'ACTIVE_CONTENT_BLOCKED');
+
+  const batchDl = (await callTool(baseUrl, 'vfs_presign_download_batch', { paths: [pathB, 'missing.bin'] }, 'ro-token')).result.structuredContent;
+  assert.equal(batchDl.items[0].ok, true);
+  assert.match(batchDl.items[0].url, /^\/vfs\/download\//);
+  assert.equal(batchDl.items[1].ok, false);
+  assert.equal(batchDl.items[1].error, 'NOT_FOUND');
+
+  // Revocable share: reject inline for text, allow inline for PNG
+  await callTool(baseUrl, 'vfs_put', { path: 'mobant/notes.txt', content: 'plain text', mimeType: 'text/plain' });
+  const badInline = await callTool(baseUrl, 'vfs_share_create', { path: 'mobant/notes.txt', disposition: 'inline' });
+  assert.equal(badInline.result.isError, true);
+  assert.equal(badInline.result.structuredContent.error.code, 'DISPOSITION_NOT_ALLOWED');
+
+  const share = (await callTool(baseUrl, 'vfs_share_create', {
+    path: pathB,
+    expiresInSeconds: 300,
+    maxDownloads: 2,
+    disposition: 'inline',
+    label: 'MOBANT preview',
+  })).result.structuredContent;
+  assert.match(share.id, /^shr_[a-f0-9]{12}$/);
+  assert.match(share.url, /^\/vfs\/share\/shr_[a-f0-9]{12}\?sig=[a-f0-9]{64}$/);
+
+  // Tampered sig rejected with 403
+  const badSig = await fetch(`${baseUrl}${share.url.slice(0, -1)}0`);
+  assert.equal(badSig.status, 403);
+
+  // HEAD and invalid Range do not consume download budget
+  const headResp = await fetch(`${baseUrl}${share.url}`, { method: 'HEAD' });
+  assert.equal(headResp.status, 200);
+  assert.match(headResp.headers.get('content-disposition'), /^inline;/);
+  assert.equal(headResp.headers.get('x-content-type-options'), 'nosniff');
+  assert.match(headResp.headers.get('cache-control'), /no-store/);
+  const badRange = await fetch(`${baseUrl}${share.url}`, { headers: { Range: 'bytes=9999-10000' } });
+  assert.equal(badRange.status, 416);
+
+  // First GET (Range 206) and second GET consume the 2-download cap; 3rd returns 410
+  const r1 = await fetch(`${baseUrl}${share.url}`, { headers: { Range: 'bytes=0-7' } });
+  assert.equal(r1.status, 206);
+  assert.deepEqual(Buffer.from(await r1.arrayBuffer()), pngBuf.subarray(0, 8));
+  const r2 = await fetch(`${baseUrl}${share.url}`);
+  assert.equal(r2.status, 200);
+  assert.deepEqual(Buffer.from(await r2.arrayBuffer()), pngBuf);
+  const r3 = await fetch(`${baseUrl}${share.url}`);
+  assert.equal(r3.status, 410);
+
+  // Create another share and revoke it — underlying CAS blob remains intact
+  const share2 = (await callTool(baseUrl, 'vfs_share_create', { path: pathB, label: 'revokable' })).result.structuredContent;
+  const listedShares = (await callTool(baseUrl, 'vfs_share_list', {}, 'ro-token')).result.structuredContent;
+  assert.equal(listedShares.count, 2);
+
+  const revoked = (await callTool(baseUrl, 'vfs_share_revoke', { shareId: share2.id })).result.structuredContent;
+  assert.equal(revoked.revoked, true);
+  const afterRevoke = await fetch(`${baseUrl}${share2.url}`);
+  assert.equal(afterRevoke.status, 410);
+  assert.equal(hub.vfsStore.statFile('default', pathB).sha256, shaB);
+  assert.equal(fs.existsSync(hub.vfsStore.blobPathForHash(shaB)), true);
+});
+

@@ -43,7 +43,11 @@
       "typed_handoffs",
       "project_scoped_inbox",
       "schema_changelog",
-      "project_manifest_v1"
+      "project_manifest_v1",
+      "vfs_delta_changes",
+      "vfs_batch_stat_presign",
+      "vfs_revocable_shares",
+      "hub_quotas_and_tools_schema_hash"
     ],
     "companion_standards": [
       "project-manifest-json-agent-hub-repo-convention",
@@ -163,7 +167,7 @@
       "path": "docs/agent-hub/agent-hub-contract.json",
       "doc_type": "contract",
       "title": "Agent Hub V3.0 Contract",
-      "sha256": "0100114b9dd6c95782b6dd17e47ac5e3d589e2b4aaedde8432c8d2dfe4d99b87"
+      "sha256": "9aeba3d46fb9374cbf5047364cb451b639328d22706cc033e64df1e72830d566"
     },
     {
       "path": "docs/mcp-contract/mcp-fixtures.json",
@@ -241,5 +245,5 @@
     "Go WASM, PHP SAPI, and full docker-compose.all.coolify.yml smoke checks require Docker (automated in GitHub Actions).",
     "templates/agent-hub uses embedded node:sqlite DELETE mode by default; external PostgreSQL is wired via optional DATABASE_URL contract."
   ],
-  "updated_at": "2027-01-02T08:52:00Z"
+  "updated_at": "2027-01-02T09:08:00Z"
 }

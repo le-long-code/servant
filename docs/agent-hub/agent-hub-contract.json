@@ -11,11 +11,23 @@
   },
   "vfs": {
     "layout": "content-addressed-blobs-plus-zip-packs",
+    "namespaceConvention": "<app>/workspaces/<workspaceId>/files/<relativePath>",
+    "shareEndpoint": "/vfs/share/:shareId",
     "blobShardDepth": 2,
     "maxFileBytes": 104857600,
     "defaultWorkspaceQuotaBytes": 524288000,
     "signedUrlDefaultTtlSeconds": 300,
     "storeMediaExtensions": [".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".mp4", ".webm", ".mov", ".mp3", ".ogg", ".wav", ".flac", ".pdf", ".zip", ".gz"]
+  },
+  "syncCapabilities": {
+    "deltaChanges": true,
+    "batchStat": true,
+    "batchPresignUpload": true,
+    "batchPresignDownload": true,
+    "revocableShares": true,
+    "range206": true,
+    "expectedSha256Upload": true,
+    "contentAddressedDedup": true
   },
   "zipLimits": {
     "maxEntries": 1000,
@@ -41,6 +53,13 @@
     "vfs_list_packs",
     "vfs_export_zip",
     "vfs_import_zip",
+    "vfs_changes",
+    "vfs_stat_batch",
+    "vfs_presign_upload_batch",
+    "vfs_presign_download_batch",
+    "vfs_share_create",
+    "vfs_share_list",
+    "vfs_share_revoke",
     "scheduler_enqueue",
     "scheduler_list",
     "scheduler_cancel",
@@ -59,6 +78,7 @@
   ],
   "resources": [
     "servant://hub/status",
+    "servant://hub/quotas",
     "servant://workspace/{workspace}/brief"
   ]
 }

@@ -59,6 +59,39 @@ export const BLOCKED_ACTIVE_MIMES = new Set([
   'application/javascript',
 ]);
 
+export const INLINE_SAFE_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'application/pdf',
+]);
+
+export const DEFAULT_DISALLOWED_EXTENSIONS = [
+  '.php', '.phtml', '.phar',
+  '.html', '.htm', '.xhtml', '.svg',
+  '.js', '.mjs', '.cjs',
+  '.exe', '.dll', '.sh', '.bat', '.cmd', '.ps1',
+];
+
+export function normalizeChangeCursor(raw) {
+  if (raw === undefined || raw === null || raw === '') {
+    return 0;
+  }
+  const str = String(raw).trim();
+  if (!str || str === '0') {
+    return 0;
+  }
+  const match = /^seq:(\d+)$/.exec(str);
+  if (!match) {
+    throw new VfsError('INVALID_CURSOR', 'sinceCursor must be empty or match "seq:<non-negative-integer>"', 400);
+  }
+  const seq = Number.parseInt(match[1], 10);
+  if (!Number.isSafeInteger(seq) || seq < 0) {
+    throw new VfsError('INVALID_CURSOR', 'sinceCursor integer is out of range', 400);
+  }
+  return seq;
+}
+
 const BLOCKED_EXECUTABLE_MIMES = new Set([
   'application/x-elf',
   'application/x-msdownload',
@@ -1303,5 +1336,221 @@ export class HybridVfsStore {
       return false;
     }
     return crypto.timingSafeEqual(a, b);
+  }
+
+  listChanges({ workspace = 'default', prefix = '', sinceCursor = '', includeDeleted = true, limit = 100 } = {}) {
+    const ws = normalizeWorkspace(workspace);
+    const cleanPrefix = String(prefix || '').replace(/^\/+/, '');
+    const sinceSeq = normalizeChangeCursor(sinceCursor);
+    return this.stateStore.listVfsChanges({
+      workspace: ws,
+      prefix: cleanPrefix,
+      sinceSeq,
+      includeDeleted: includeDeleted !== false,
+      limit,
+    });
+  }
+
+  statFilesBatch({ workspace = 'default', paths = [] } = {}) {
+    const ws = normalizeWorkspace(workspace);
+    if (!Array.isArray(paths)) {
+      throw new VfsError('INVALID_PATHS', 'paths must be an array of relative file paths', 400);
+    }
+    if (paths.length > 200) {
+      throw new VfsError('TOO_MANY_PATHS', 'statFilesBatch supports at most 200 paths per call', 400);
+    }
+    const items = [];
+    for (const rawPath of paths) {
+      try {
+        const cleanPath = normalizeVfsPath(rawPath);
+        const info = this.statFile(ws, cleanPath);
+        if (!info) {
+          items.push({ path: cleanPath, exists: false, sha256: null, etag: null });
+        } else {
+          const digest = info.sha256 || info.blobHash || null;
+          items.push({
+            path: cleanPath,
+            exists: true,
+            source: info.source,
+            readOnly: Boolean(info.readOnly),
+            sha256: digest,
+            blobHash: digest,
+            etag: digest ? `"sha256-${digest}"` : null,
+            sizeBytes: info.sizeBytes ?? 0,
+            mimeType: info.mimeType || 'application/octet-stream',
+            version: info.version ?? null,
+            updatedAt: info.updatedAt ?? null,
+          });
+        }
+      } catch (err) {
+        items.push({
+          path: String(rawPath ?? ''),
+          exists: false,
+          error: err instanceof VfsError ? err.code : 'INVALID_PATH',
+        });
+      }
+    }
+    return {
+      workspace: ws,
+      count: items.length,
+      items,
+    };
+  }
+
+  signShareToken(shareId) {
+    if (!this.signingSecret) {
+      throw new VfsError('SIGNING_SECRET_UNCONFIGURED', 'VFS_SIGNING_SECRET is not configured', 503);
+    }
+    return crypto
+      .createHmac('sha256', this.signingSecret)
+      .update(`share:${shareId}`)
+      .digest('hex');
+  }
+
+  verifyShareSignature({ shareId, signature }) {
+    if (!this.signingSecret || !shareId || !signature) {
+      return false;
+    }
+    const expected = this.signShareToken(shareId);
+    const a = crypto.createHash('sha256').update(expected, 'utf8').digest();
+    const b = crypto.createHash('sha256').update(String(signature), 'utf8').digest();
+    return crypto.timingSafeEqual(a, b);
+  }
+
+  createShare({
+    workspace = 'default',
+    filePath,
+    expiresInSeconds = 3600,
+    maxDownloads = null,
+    disposition = 'attachment',
+    label = '',
+    createdBy = 'agent',
+    baseUrl = '',
+    dryRun = false,
+  }) {
+    if (!this.signingSecret) {
+      throw new VfsError('SIGNING_SECRET_UNCONFIGURED', 'VFS_SIGNING_SECRET is not configured', 503);
+    }
+    const ws = normalizeWorkspace(workspace);
+    const cleanPath = normalizeVfsPath(filePath);
+    if (cleanPath.startsWith('packs/')) {
+      throw new VfsError('UNSUPPORTED_SOURCE', 'Revocable shares are supported for content-addressed VFS blobs only', 400);
+    }
+    const info = this.statFile(ws, cleanPath);
+    if (!info || info.source !== 'blob') {
+      throw new VfsError('NOT_FOUND', `VFS file not found: ${cleanPath}`, 404);
+    }
+    const normalizedDisp = String(disposition || 'attachment').trim().toLowerCase();
+    if (normalizedDisp !== 'attachment' && normalizedDisp !== 'inline') {
+      throw new VfsError('INVALID_DISPOSITION', 'disposition must be "attachment" or "inline"', 400);
+    }
+    const baseMime = normalizeBaseMime(info.mimeType);
+    if (normalizedDisp === 'inline' && !INLINE_SAFE_MIMES.has(baseMime)) {
+      throw new VfsError(
+        'DISPOSITION_NOT_ALLOWED',
+        `Inline disposition is only allowed for PNG, JPEG, WEBP, and PDF (got ${baseMime})`,
+        400
+      );
+    }
+    const boundedTtl = Math.max(30, Math.min(2_592_000, Math.floor(Number(expiresInSeconds) || 3600)));
+    const expiresAt = new Date(Date.now() + boundedTtl * 1000).toISOString();
+    let safeMax = null;
+    if (maxDownloads !== null && maxDownloads !== undefined) {
+      const parsedMax = Math.floor(Number(maxDownloads));
+      if (!Number.isFinite(parsedMax) || parsedMax < 1 || parsedMax > 100_000) {
+        throw new VfsError('INVALID_MAX_DOWNLOADS', 'maxDownloads must be an integer between 1 and 100000', 400);
+      }
+      safeMax = parsedMax;
+    }
+    const safeName = path.posix.basename(cleanPath).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120) || 'file';
+
+    if (dryRun) {
+      return {
+        dryRun: true,
+        workspace: ws,
+        path: cleanPath,
+        sha256: info.blobHash,
+        fileName: safeName,
+        mimeType: info.mimeType,
+        disposition: normalizedDisp,
+        maxDownloads: safeMax,
+        expiresAt,
+        label: String(label || '').slice(0, 120),
+      };
+    }
+
+    const share = this.stateStore.createVfsShare({
+      workspace: ws,
+      filePath: cleanPath,
+      blobHash: info.blobHash,
+      fileName: safeName,
+      mimeType: info.mimeType,
+      disposition: normalizedDisp,
+      maxDownloads: safeMax,
+      label,
+      createdBy,
+      expiresAt,
+    });
+    const sig = this.signShareToken(share.id);
+    const relUrl = `/vfs/share/${share.id}?sig=${sig}`;
+    const url = baseUrl ? `${baseUrl.replace(/\/$/, '')}${relUrl}` : relUrl;
+    this.stateStore.recordActivity({
+      workspace: ws,
+      actor: String(createdBy || 'agent'),
+      action: 'vfs.share_create',
+      target: cleanPath,
+      summary: `Created revocable share ${share.id} for ${cleanPath} (disp=${normalizedDisp})`,
+    });
+    return { ...share, url };
+  }
+
+  listShares({ workspace = 'default', includeRevoked = false, limit = 100 } = {}) {
+    const ws = normalizeWorkspace(workspace);
+    const shares = this.stateStore.listVfsShares(ws, { includeRevoked: Boolean(includeRevoked), limit });
+    return { workspace: ws, count: shares.length, shares };
+  }
+
+  revokeShare({ workspace = 'default', shareId, actor = 'agent' }) {
+    const ws = normalizeWorkspace(workspace);
+    const id = String(shareId || '').trim();
+    if (!id) {
+      throw new VfsError('INVALID_SHARE_ID', 'shareId is required', 400);
+    }
+    const revoked = this.stateStore.revokeVfsShare(ws, id);
+    if (!revoked) {
+      throw new VfsError('NOT_FOUND', `Active share not found: ${id}`, 404);
+    }
+    this.stateStore.recordActivity({
+      workspace: ws,
+      actor: String(actor || 'agent'),
+      action: 'vfs.share_revoke',
+      target: id,
+      summary: `Revoked share ${id} (underlying CAS blob preserved)`,
+    });
+    return { revoked: true, workspace: ws, shareId: id };
+  }
+
+  getQuotas() {
+    return {
+      maxSingleFileBytes: this.maxFileBytes,
+      max_single_file_bytes: this.maxFileBytes,
+      workspaceQuotaBytes: this.workspaceQuotaBytes,
+      workspace_quota_bytes: this.workspaceQuotaBytes,
+      disallowedExtensions: DEFAULT_DISALLOWED_EXTENSIONS,
+      disallowed_extensions: DEFAULT_DISALLOWED_EXTENSIONS,
+      inlineAllowedMimes: Array.from(INLINE_SAFE_MIMES),
+      zipLimits: this.zipLimits,
+      namespaceConvention: '<app>/workspaces/<workspaceId>/files/<relativePath>',
+      syncCapabilities: {
+        deltaChanges: true,
+        batchStat: true,
+        batchPresignUpload: true,
+        batchPresignDownload: true,
+        revocableShares: true,
+        range206: true,
+        expectedSha256Upload: true,
+        contentAddressedDedup: true,
+      },
+    };
   }
 }

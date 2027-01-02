@@ -32,7 +32,29 @@ const MAX_REST_JSON_BYTES = 64 * 1024;
 
 const WORKSPACE_BRIEF_URI_RE = /^servant:\/\/workspace\/([a-z0-9][a-z0-9_-]{0,48})\/brief$/;
 const DOWNLOAD_PATH_RE = /^\/vfs\/download\/([a-f0-9]{64})$/;
+const SHARE_PATH_RE = /^\/vfs\/share\/(shr_[a-f0-9]{12})$/;
 const JOB_REPLAY_PATH_RE = /^\/scheduler\/jobs\/([a-zA-Z0-9_-]{3,80})\/replay$/;
+
+function canonicalizeValue(value) {
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeValue);
+  }
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const key of Object.keys(value).sort()) {
+      out[key] = canonicalizeValue(value[key]);
+    }
+    return out;
+  }
+  return value;
+}
+
+function computeToolsSchemaHash(toolDefs) {
+  const canonical = toolDefs
+    .map((t) => ({ name: t.name, inputSchema: canonicalizeValue(t.inputSchema || {}) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  return crypto.createHash('sha256').update(JSON.stringify(canonical), 'utf8').digest('hex');
+}
 
 function constantTimeEqual(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) {
@@ -415,6 +437,118 @@ function buildToolDefinitions() {
       },
     },
     {
+      name: 'vfs_changes',
+      description: 'Incremental VFS change feed returning monotonic seq:<N> cursor, SHA-256 metadata, and soft-delete tombstones.',
+      annotations: annotations(true, false, true, false),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          workspace: wsProp,
+          prefix: { type: 'string' },
+          sinceCursor: { type: 'string', description: 'Optional cursor ("seq:<N>") from previous vfs_changes call.' },
+          includeDeleted: { type: 'boolean' },
+          limit: { type: 'integer', minimum: 1, maximum: 500 },
+        },
+      },
+    },
+    {
+      name: 'vfs_stat_batch',
+      description: 'Inspect SHA-256 ETag metadata for up to 200 VFS paths in a single round-trip.',
+      annotations: annotations(true, false, true, false),
+      inputSchema: {
+        type: 'object',
+        required: ['paths'],
+        properties: {
+          workspace: wsProp,
+          paths: { type: 'array', items: { type: 'string' }, maxItems: 200 },
+        },
+      },
+    },
+    {
+      name: 'vfs_presign_upload_batch',
+      description: 'Generate upload descriptors or S3 SigV4 presigned PUT URLs for up to 50 VFS paths.',
+      annotations: annotations(false, false, false, false),
+      inputSchema: {
+        type: 'object',
+        required: ['items'],
+        properties: {
+          workspace: wsProp,
+          ttlSeconds: { type: 'integer', minimum: 30, maximum: 3600 },
+          items: {
+            type: 'array',
+            maxItems: 50,
+            items: {
+              type: 'object',
+              required: ['path'],
+              properties: {
+                path: { type: 'string' },
+                mimeType: { type: 'string' },
+                sha256: { type: 'string' },
+              },
+            },
+          },
+        },
+      },
+    },
+    {
+      name: 'vfs_presign_download_batch',
+      description: 'Generate short-lived HMAC-signed download URLs for up to 50 VFS blob paths in one call.',
+      annotations: annotations(true, false, false, false),
+      inputSchema: {
+        type: 'object',
+        required: ['paths'],
+        properties: {
+          workspace: wsProp,
+          paths: { type: 'array', items: { type: 'string' }, maxItems: 50 },
+          ttlSeconds: { type: 'integer', minimum: 10, maximum: 86400 },
+        },
+      },
+    },
+    {
+      name: 'vfs_share_create',
+      description: 'Create a revocable HMAC-signed share link with expiry, atomic maxDownloads cap, and safe disposition.',
+      annotations: annotations(false, false, false, false),
+      inputSchema: {
+        type: 'object',
+        required: ['path'],
+        properties: {
+          workspace: wsProp,
+          path: { type: 'string' },
+          expiresInSeconds: { type: 'integer', minimum: 30, maximum: 2592000 },
+          maxDownloads: { type: 'integer', minimum: 1, maximum: 100000 },
+          disposition: { type: 'string', enum: ['attachment', 'inline'] },
+          label: { type: 'string' },
+          dryRun: { type: 'boolean' },
+        },
+      },
+    },
+    {
+      name: 'vfs_share_list',
+      description: 'List revocable share links for a workspace.',
+      annotations: annotations(true, false, true, false),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          workspace: wsProp,
+          includeRevoked: { type: 'boolean' },
+          limit: { type: 'integer', minimum: 1, maximum: 200 },
+        },
+      },
+    },
+    {
+      name: 'vfs_share_revoke',
+      description: 'Revoke a share link without deleting its underlying deduplicated CAS blob.',
+      annotations: annotations(false, true, true, false),
+      inputSchema: {
+        type: 'object',
+        required: ['shareId'],
+        properties: {
+          workspace: wsProp,
+          shareId: { type: 'string' },
+        },
+      },
+    },
+    {
       name: 'scheduler_enqueue',
       description: 'Enqueue a durable delayed or recurring job (webhook or internal_note) with optional idempotencyKey.',
       annotations: annotations(false, false, false, true),
@@ -693,6 +827,75 @@ export function createAgentHubServer(options = {}) {
 
   const tools = buildToolDefinitions();
   const toolMap = new Map(tools.map((t) => [t.name, t]));
+  const toolsSchemaHash = computeToolsSchemaHash(tools);
+
+  function buildPresignUploadDescriptor({ workspace, filePath, mimeType, sha256, ttlSeconds = 300 }) {
+    const ws = normalizeWorkspace(workspace || 'default');
+    const cleanPath = normalizeVfsPath(filePath);
+    if (cleanPath.startsWith('packs/')) {
+      throw new VfsError('READ_ONLY_MOUNT', 'Cannot upload into read-only /packs mount namespace', 403);
+    }
+    const resolvedMime = validateMimeType(mimeType, cleanPath);
+    if (isActiveWebMime(resolvedMime)) {
+      throw new VfsError(
+        'ACTIVE_CONTENT_BLOCKED',
+        `Active web MIME type is blocked for multimedia upload: ${normalizeBaseMime(resolvedMime)}`,
+        415
+      );
+    }
+    const normalizedSha = String(sha256 || '').trim().toLowerCase();
+    if (normalizedSha && !SHA256_HEX_RE.test(normalizedSha)) {
+      throw new VfsError('INVALID_BLOB_HASH', 'sha256 must be a 64-character lowercase hex digest', 400);
+    }
+    const boundedTtl = Math.max(30, Math.min(3600, Number(ttlSeconds) || 300));
+
+    if (storageDriver.kind === 's3') {
+      // Always stage presigned uploads under a fresh UUID key so clients cannot overwrite verified CAS blobs.
+      const safeName = path.posix.basename(cleanPath).replace(/[^a-zA-Z0-9._-]/g, '_');
+      const objectKey = `staging/${ws}/${crypto.randomUUID()}-${safeName}`;
+      const presigned = storageDriver.presignPutUrl({ key: objectKey, expiresSeconds: boundedTtl });
+      return {
+        driver: 's3',
+        presignSupported: true,
+        workspace: ws,
+        path: cleanPath,
+        mimeType: resolvedMime,
+        uploadMethod: 'PUT',
+        uploadUrl: presigned.url,
+        objectKey: presigned.key,
+        bucket: presigned.bucket,
+        expiresAt: presigned.expiresAt,
+        signedHeaders: presigned.signedHeaders,
+      };
+    }
+
+    const qs = new URLSearchParams({ workspace: ws, path: cleanPath, mime: resolvedMime });
+    if (normalizedSha) qs.set('sha256', normalizedSha);
+    const relUrl = `/vfs/upload?${qs.toString()}`;
+    return {
+      driver: 'local-cas',
+      presignSupported: false,
+      workspace: ws,
+      path: cleanPath,
+      mimeType: resolvedMime,
+      uploadMethod: 'POST',
+      uploadUrl: publicBaseUrl ? `${publicBaseUrl.replace(/\/$/, '')}${relUrl}` : relUrl,
+      requiresBearerAuth: true,
+      note: 'Configure S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY_ID, and S3_SECRET_ACCESS_KEY for direct S3 SigV4 presigned uploads.',
+    };
+  }
+
+  function getQuotasPayload() {
+    return {
+      service: SERVER_NAME,
+      version: SERVER_VERSION,
+      protocolVersion: PROTOCOL_VERSION,
+      toolsCount: tools.length,
+      toolsSchemaHash,
+      tools_schema_hash: toolsSchemaHash,
+      ...vfsStore.getQuotas(),
+    };
+  }
 
   function getStatusPayload() {
     return {
@@ -704,6 +907,8 @@ export function createAgentHubServer(options = {}) {
       mediaStorageDriver: storageDriver.kind,
       uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
       toolCount: tools.length,
+      toolsSchemaHash,
+      tools_schema_hash: toolsSchemaHash,
       signingConfigured: Boolean(vfsStore.signingSecret),
       webhookSigningConfigured: Boolean(webhookSecret),
       schedulerIntervalSeconds: schedulerIntervalSeconds > 0 ? schedulerIntervalSeconds : 0,
@@ -778,6 +983,8 @@ export function createAgentHubServer(options = {}) {
               version: SERVER_VERSION,
               protocolVersion: PROTOCOL_VERSION,
               toolCount: tools.length,
+              toolsSchemaHash,
+              tools_schema_hash: toolsSchemaHash,
             }),
           };
 
@@ -955,6 +1162,128 @@ export function createAgentHubServer(options = {}) {
             dryRun: Boolean(a.dryRun),
           });
           return { result: formatToolResult(res) };
+        }
+
+        case 'vfs_changes': {
+          const out = vfsStore.listChanges({
+            workspace: a.workspace,
+            prefix: a.prefix || '',
+            sinceCursor: a.sinceCursor ?? '',
+            includeDeleted: a.includeDeleted !== false,
+            limit: a.limit ?? 100,
+          });
+          return { result: formatToolResult(out) };
+        }
+
+        case 'vfs_stat_batch': {
+          const out = vfsStore.statFilesBatch({
+            workspace: a.workspace,
+            paths: a.paths,
+          });
+          return { result: formatToolResult(out) };
+        }
+
+        case 'vfs_presign_upload_batch': {
+          if (!Array.isArray(a.items)) {
+            throw new VfsError('INVALID_REQUEST', 'items must be an array', 400);
+          }
+          if (a.items.length > 50) {
+            throw new VfsError('TOO_MANY_ITEMS', 'vfs_presign_upload_batch supports at most 50 items per call', 400);
+          }
+          const ws = normalizeWorkspace(a.workspace || 'default');
+          const results = a.items.map((item) => {
+            try {
+              return {
+                ok: true,
+                ...buildPresignUploadDescriptor({
+                  workspace: ws,
+                  filePath: item?.path,
+                  mimeType: item?.mimeType,
+                  sha256: item?.sha256,
+                  ttlSeconds: a.ttlSeconds ?? 300,
+                }),
+              };
+            } catch (err) {
+              return {
+                ok: false,
+                path: String(item?.path ?? ''),
+                error: err instanceof VfsError ? err.code : 'PRESIGN_FAILED',
+                message: err?.message || 'Failed to prepare upload descriptor',
+              };
+            }
+          });
+          return { result: formatToolResult({ workspace: ws, count: results.length, items: results }) };
+        }
+
+        case 'vfs_presign_download_batch': {
+          if (!Array.isArray(a.paths)) {
+            throw new VfsError('INVALID_PATHS', 'paths must be an array', 400);
+          }
+          if (a.paths.length > 50) {
+            throw new VfsError('TOO_MANY_PATHS', 'vfs_presign_download_batch supports at most 50 paths per call', 400);
+          }
+          const ws = normalizeWorkspace(a.workspace || 'default');
+          const ttlSeconds = a.ttlSeconds ?? 300;
+          const items = a.paths.map((rawPath) => {
+            try {
+              const info = vfsStore.statFile(ws, rawPath);
+              if (!info) {
+                return { ok: false, path: String(rawPath ?? ''), error: 'NOT_FOUND' };
+              }
+              if (info.source !== 'blob') {
+                return { ok: false, path: info.path, error: 'UNSUPPORTED_SOURCE' };
+              }
+              const signed = vfsStore.signDownloadUrl({
+                workspace: ws,
+                blobHash: info.blobHash,
+                mimeType: info.mimeType,
+                fileName: path.posix.basename(info.path),
+                ttlSeconds,
+                baseUrl: publicBaseUrl,
+              });
+              return { ok: true, path: info.path, sha256: info.blobHash, etag: `"sha256-${info.blobHash}"`, ...signed };
+            } catch (err) {
+              return {
+                ok: false,
+                path: String(rawPath ?? ''),
+                error: err instanceof VfsError ? err.code : 'SIGN_FAILED',
+              };
+            }
+          });
+          return { result: formatToolResult({ workspace: ws, count: items.length, items }) };
+        }
+
+        case 'vfs_share_create': {
+          const share = vfsStore.createShare({
+            workspace: a.workspace,
+            filePath: a.path,
+            expiresInSeconds: a.expiresInSeconds ?? 3600,
+            maxDownloads: a.maxDownloads ?? null,
+            disposition: a.disposition || 'attachment',
+            label: a.label || '',
+            createdBy: actor,
+            baseUrl: publicBaseUrl,
+            dryRun: Boolean(a.dryRun),
+          });
+          return { result: formatToolResult(share) };
+        }
+
+        case 'vfs_share_list': {
+          const out = vfsStore.listShares({
+            workspace: a.workspace,
+            includeRevoked: Boolean(a.includeRevoked),
+            limit: a.limit ?? 100,
+          });
+          return { result: formatToolResult(out) };
+        }
+
+        case 'vfs_share_revoke': {
+          const out = vfsStore.revokeShare({
+            workspace: a.workspace,
+            shareId: a.shareId,
+            actor,
+          });
+          return { result: formatToolResult(out) };
         }
 
         case 'scheduler_enqueue': {
@@ -1158,6 +1487,18 @@ export function createAgentHubServer(options = {}) {
         ],
       };
     }
+    if (uri === 'servant://hub/quotas') {
+      const payload = getQuotasPayload();
+      return {
+        contents: [
+          {
+            uri,
+            mimeType: 'application/json',
+            text: JSON.stringify(payload, null, 2),
+          },
+        ],
+      };
+    }
     const briefMatch = WORKSPACE_BRIEF_URI_RE.exec(String(uri || ''));
     if (briefMatch) {
       const ws = normalizeWorkspace(briefMatch[1]);
@@ -1283,6 +1624,12 @@ export function createAgentHubServer(options = {}) {
               name: 'Agent Hub Status',
               mimeType: 'application/json',
               description: 'Runtime version, storage backend, uptime, and capability summary.',
+            },
+            {
+              uri: 'servant://hub/quotas',
+              name: 'Agent Hub Quotas & Sync Capabilities',
+              mimeType: 'application/json',
+              description: 'Max file size, workspace quota, disallowed extensions, toolsSchemaHash, and sync capability flags.',
             },
             {
               uri: 'servant://workspace/default/brief',
@@ -1624,62 +1971,124 @@ export function createAgentHubServer(options = {}) {
     if (!auth) return;
     try {
       const body = await readOptionalJsonBody(req);
-      const workspace = normalizeWorkspace(body.workspace || 'default');
-      const cleanPath = normalizeVfsPath(body.path);
-      if (cleanPath.startsWith('packs/')) {
-        throw new VfsError('READ_ONLY_MOUNT', 'Cannot upload into read-only /packs mount namespace', 403);
-      }
-      const mimeType = validateMimeType(body.mimeType, cleanPath);
-      if (isActiveWebMime(mimeType)) {
-        throw new VfsError(
-          'ACTIVE_CONTENT_BLOCKED',
-          `Active web MIME type is blocked for multimedia upload: ${normalizeBaseMime(mimeType)}`,
-          415
-        );
-      }
-      const sha256 = String(body.sha256 || '').trim().toLowerCase();
-      if (sha256 && !SHA256_HEX_RE.test(sha256)) {
-        throw new VfsError('INVALID_BLOB_HASH', 'sha256 must be a 64-character lowercase hex digest', 400);
-      }
-      const ttlSeconds = Math.max(30, Math.min(3600, Number(body.ttlSeconds) || 300));
-
-      if (storageDriver.kind === 's3') {
-        // Always stage presigned uploads under a fresh UUID key so clients cannot overwrite verified CAS blobs.
-        const safeName = path.posix.basename(cleanPath).replace(/[^a-zA-Z0-9._-]/g, '_');
-        const objectKey = `staging/${workspace}/${crypto.randomUUID()}-${safeName}`;
-        const presigned = storageDriver.presignPutUrl({ key: objectKey, expiresSeconds: ttlSeconds });
-        return sendJson(res, 200, {
-          driver: 's3',
-          presignSupported: true,
-          workspace,
-          path: cleanPath,
-          mimeType,
-          uploadMethod: 'PUT',
-          uploadUrl: presigned.url,
-          objectKey: presigned.key,
-          bucket: presigned.bucket,
-          expiresAt: presigned.expiresAt,
-          signedHeaders: presigned.signedHeaders,
-        });
-      }
-
-      const qs = new URLSearchParams({ workspace, path: cleanPath, mime: mimeType });
-      if (sha256) qs.set('sha256', sha256);
-      const relUrl = `/vfs/upload?${qs.toString()}`;
-      return sendJson(res, 200, {
-        driver: 'local-cas',
-        presignSupported: false,
-        workspace,
-        path: cleanPath,
-        mimeType,
-        uploadMethod: 'POST',
-        uploadUrl: publicBaseUrl ? `${publicBaseUrl.replace(/\/$/, '')}${relUrl}` : relUrl,
-        requiresBearerAuth: true,
-        note: 'Configure S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY_ID, and S3_SECRET_ACCESS_KEY for direct S3 SigV4 presigned uploads.',
+      const descriptor = buildPresignUploadDescriptor({
+        workspace: body.workspace || 'default',
+        filePath: body.path,
+        mimeType: body.mimeType,
+        sha256: body.sha256,
+        ttlSeconds: body.ttlSeconds ?? 300,
       });
+      return sendJson(res, 200, descriptor);
     } catch (err) {
       return handleDomainError(res, err, 'PRESIGN_FAILED');
     }
+  }
+
+  function handleRevocableShareDownload(req, res, urlObj) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      return sendJson(res, 405, { error: 'METHOD_NOT_ALLOWED' }, { Allow: 'GET, HEAD' });
+    }
+    const match = SHARE_PATH_RE.exec(urlObj.pathname);
+    if (!match) {
+      return sendJson(res, 404, { error: 'NOT_FOUND' });
+    }
+    const shareId = match[1];
+    const sig = urlObj.searchParams.get('sig') || '';
+    if (!vfsStore.verifyShareSignature({ shareId, signature: sig })) {
+      return sendJson(res, 403, { error: 'INVALID_SIGNATURE' });
+    }
+
+    const share = stateStore.getVfsShare(shareId);
+    if (!share) {
+      return sendJson(res, 404, { error: 'SHARE_NOT_FOUND' });
+    }
+    if (share.revokedAt) {
+      return sendJson(res, 410, { error: 'SHARE_REVOKED' });
+    }
+    if (new Date(share.expiresAt).getTime() <= Date.now()) {
+      return sendJson(res, 410, { error: 'SHARE_EXPIRED' });
+    }
+    if (share.maxDownloads !== null && share.downloadCount >= share.maxDownloads) {
+      return sendJson(res, 410, { error: 'SHARE_DOWNLOAD_LIMIT_REACHED' });
+    }
+
+    let blobPath;
+    try {
+      blobPath = vfsStore.blobPathForHash(share.blobHash);
+    } catch {
+      return sendJson(res, 400, { error: 'INVALID_BLOB_HASH' });
+    }
+    const resolvedBlobsRoot = path.resolve(vfsStore.blobsDir);
+    if (!path.resolve(blobPath).startsWith(`${resolvedBlobsRoot}${path.sep}`)) {
+      return sendJson(res, 400, { error: 'INVALID_BLOB_HASH' });
+    }
+    if (!fs.existsSync(blobPath)) {
+      return sendJson(res, 404, { error: 'BLOB_NOT_FOUND' });
+    }
+
+    const stat = fs.statSync(blobPath);
+    const range = parseHttpRange(req.headers.range, stat.size);
+    const safeName = sanitizeDownloadFilename(share.fileName, share.blobHash);
+    const safeMime = isActiveWebMime(share.mimeType) ? 'application/octet-stream' : normalizeBaseMime(share.mimeType || 'application/octet-stream');
+    const disp = share.disposition === 'inline' ? 'inline' : 'attachment';
+    const baseHeaders = {
+      'Content-Type': safeMime,
+      'Content-Disposition': `${disp}; filename="${safeName}"`,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'private, no-store, max-age=0',
+      'Accept-Ranges': 'bytes',
+      ETag: `"sha256-${share.blobHash}"`,
+    };
+
+    if (range?.invalid) {
+      res.writeHead(416, { ...baseHeaders, 'Content-Range': `bytes */${stat.size}` });
+      res.end();
+      return;
+    }
+
+    if (req.method === 'GET') {
+      const consumed = stateStore.consumeVfsShareDownload(shareId);
+      if (!consumed.ok) {
+        const latest = consumed.share;
+        const code = !latest ? 'SHARE_NOT_FOUND' : latest.revokedAt ? 'SHARE_REVOKED' : 'SHARE_DOWNLOAD_LIMIT_REACHED';
+        return sendJson(res, latest ? 410 : 404, { error: code });
+      }
+    }
+
+    const pipeBlob = (options = undefined) => {
+      const readStream = fs.createReadStream(blobPath, options);
+      const cleanup = () => {
+        if (!readStream.destroyed) readStream.destroy();
+      };
+      res.on('close', cleanup);
+      readStream.on('error', () => {
+        cleanup();
+        if (!res.headersSent) sendJson(res, 500, { error: 'READ_FAILED' });
+        else res.end();
+      });
+      readStream.pipe(res);
+    };
+
+    if (range) {
+      res.writeHead(206, {
+        ...baseHeaders,
+        'Content-Range': `bytes ${range.start}-${range.end}/${stat.size}`,
+        'Content-Length': range.end - range.start + 1,
+      });
+      if (req.method === 'HEAD') {
+        res.end();
+        return;
+      }
+      pipeBlob({ start: range.start, end: range.end });
+      return;
+    }
+
+    res.writeHead(200, { ...baseHeaders, 'Content-Length': stat.size });
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
+    pipeBlob();
   }
 
   async function handleVfsGcRest(req, res) {
@@ -1767,6 +2176,7 @@ export function createAgentHubServer(options = {}) {
             vfsPresignUpload: '/vfs/presign-upload',
             vfsGc: '/vfs/gc',
             vfsDownload: '/vfs/download/:sha256',
+            vfsShare: '/vfs/share/:shareId',
             schedulerJobs: '/scheduler/jobs',
             schedulerReplay: '/scheduler/jobs/:id/replay',
           },
@@ -1807,6 +2217,10 @@ export function createAgentHubServer(options = {}) {
 
       if (urlObj.pathname.startsWith('/vfs/download/')) {
         return handleSignedDownload(req, res, urlObj);
+      }
+
+      if (urlObj.pathname.startsWith('/vfs/share/')) {
+        return handleRevocableShareDownload(req, res, urlObj);
       }
 
       if (urlObj.pathname === '/scheduler/jobs') {

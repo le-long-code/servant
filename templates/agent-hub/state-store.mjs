@@ -701,9 +701,32 @@ export class AgentStateStore {
         summary TEXT NOT NULL,
         created_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS vfs_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS vfs_shares (
+        id TEXT PRIMARY KEY,
+        workspace TEXT NOT NULL,
+        path TEXT NOT NULL,
+        blob_hash TEXT NOT NULL,
+        file_name TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        disposition TEXT NOT NULL DEFAULT 'attachment',
+        max_downloads INTEGER,
+        download_count INTEGER NOT NULL DEFAULT 0,
+        label TEXT NOT NULL DEFAULT '',
+        created_by TEXT NOT NULL DEFAULT 'agent',
+        expires_at TEXT NOT NULL,
+        revoked_at TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_vfs_shares_ws_created ON vfs_shares(workspace, created_at);
     `);
 
-    // Idempotent schema migration for image dimensions on existing SQLite DBs.
+    // Idempotent schema migration for image dimensions & delta change_seq on existing SQLite DBs.
     const vfsCols = new Set(
       this.db.prepare('PRAGMA table_info(vfs_files)').all().map((c) => c.name)
     );
@@ -713,6 +736,33 @@ export class AgentStateStore {
     if (!vfsCols.has('height')) {
       this.db.exec('ALTER TABLE vfs_files ADD COLUMN height INTEGER');
     }
+    if (!vfsCols.has('change_seq')) {
+      this.db.exec('ALTER TABLE vfs_files ADD COLUMN change_seq INTEGER NOT NULL DEFAULT 0');
+    }
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_vfs_files_ws_seq ON vfs_files(workspace, change_seq)');
+
+    // Seed monotonic vfs_change_seq counter and backfill any pre-existing rows missing change_seq.
+    const metaRow = this.db.prepare("SELECT value FROM vfs_meta WHERE key = 'vfs_change_seq'").get();
+    let currentSeq = Number.parseInt(String(metaRow?.value ?? '0'), 10);
+    if (!Number.isFinite(currentSeq) || currentSeq < 0) {
+      currentSeq = 0;
+    }
+    const maxRow = this.db.prepare('SELECT COALESCE(MAX(change_seq), 0) AS maxSeq FROM vfs_files').get();
+    currentSeq = Math.max(currentSeq, Number(maxRow?.maxSeq || 0));
+
+    const unsequenced = this.db
+      .prepare('SELECT workspace, path FROM vfs_files WHERE change_seq = 0 ORDER BY updated_at ASC, rowid ASC')
+      .all();
+    if (unsequenced.length > 0) {
+      const updateSeq = this.db.prepare('UPDATE vfs_files SET change_seq = ? WHERE workspace = ? AND path = ?');
+      for (const r of unsequenced) {
+        currentSeq += 1;
+        updateSeq.run(currentSeq, r.workspace, r.path);
+      }
+    }
+    this.db
+      .prepare("INSERT INTO vfs_meta (key, value) VALUES ('vfs_change_seq', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .run(String(currentSeq));
   }
 
   close() {
@@ -870,8 +920,25 @@ export class AgentStateStore {
 
   // ---- VFS Metadata Helpers ----
 
+  nextVfsChangeSeq() {
+    const row = this.db.prepare("SELECT value FROM vfs_meta WHERE key = 'vfs_change_seq'").get();
+    const prev = Number.parseInt(String(row?.value ?? '0'), 10);
+    const next = (Number.isFinite(prev) && prev >= 0 ? prev : 0) + 1;
+    this.db
+      .prepare("INSERT INTO vfs_meta (key, value) VALUES ('vfs_change_seq', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .run(String(next));
+    return next;
+  }
+
+  getLatestVfsChangeSeq() {
+    const row = this.db.prepare("SELECT value FROM vfs_meta WHERE key = 'vfs_change_seq'").get();
+    const val = Number.parseInt(String(row?.value ?? '0'), 10);
+    return Number.isFinite(val) && val >= 0 ? val : 0;
+  }
+
   upsertVfsFile({ workspace, filePath, blobHash, sizeBytes, mimeType, tags, owner, width = null, height = null }) {
     const ts = nowIso();
+    const seq = this.nextVfsChangeSeq();
     const safeWidth = Number.isInteger(width) && width > 0 ? width : null;
     const safeHeight = Number.isInteger(height) && height > 0 ? height : null;
     const existing = this.db
@@ -881,15 +948,15 @@ export class AgentStateStore {
       const nextVersion = existing.version + 1;
       this.db
         .prepare(
-          'UPDATE vfs_files SET blob_hash = ?, size_bytes = ?, mime_type = ?, tags_json = ?, owner = ?, width = ?, height = ?, version = ?, deleted_at = NULL, updated_at = ? WHERE workspace = ? AND path = ?'
+          'UPDATE vfs_files SET blob_hash = ?, size_bytes = ?, mime_type = ?, tags_json = ?, owner = ?, width = ?, height = ?, version = ?, change_seq = ?, deleted_at = NULL, updated_at = ? WHERE workspace = ? AND path = ?'
         )
-        .run(blobHash, sizeBytes, mimeType, JSON.stringify(tags || []), owner, safeWidth, safeHeight, nextVersion, ts, workspace, filePath);
+        .run(blobHash, sizeBytes, mimeType, JSON.stringify(tags || []), owner, safeWidth, safeHeight, nextVersion, seq, ts, workspace, filePath);
     } else {
       this.db
         .prepare(
-          'INSERT INTO vfs_files (workspace, path, blob_hash, size_bytes, mime_type, tags_json, owner, width, height, version, deleted_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?)'
+          'INSERT INTO vfs_files (workspace, path, blob_hash, size_bytes, mime_type, tags_json, owner, width, height, version, change_seq, deleted_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL, ?, ?)'
         )
-        .run(workspace, filePath, blobHash, sizeBytes, mimeType, JSON.stringify(tags || []), owner, safeWidth, safeHeight, ts, ts);
+        .run(workspace, filePath, blobHash, sizeBytes, mimeType, JSON.stringify(tags || []), owner, safeWidth, safeHeight, seq, ts, ts);
     }
     return this.getVfsFile(workspace, filePath);
   }
@@ -905,6 +972,8 @@ export class AgentStateStore {
       workspace: row.workspace,
       path: row.path,
       blobHash: row.blob_hash,
+      sha256: row.blob_hash,
+      etag: `"sha256-${row.blob_hash}"`,
       sizeBytes: row.size_bytes,
       size_bytes: row.size_bytes,
       mimeType: row.mime_type,
@@ -913,6 +982,7 @@ export class AgentStateStore {
       width: row.width ?? null,
       height: row.height ?? null,
       version: row.version,
+      changeSeq: Number(row.change_seq || 0),
       updatedAt: row.updated_at,
     };
   }
@@ -928,6 +998,8 @@ export class AgentStateStore {
       workspace: row.workspace,
       path: row.path,
       blobHash: row.blob_hash,
+      sha256: row.blob_hash,
+      etag: `"sha256-${row.blob_hash}"`,
       sizeBytes: row.size_bytes,
       mimeType: row.mime_type,
       tags: parseJsonSafe(row.tags_json, []),
@@ -935,15 +1007,161 @@ export class AgentStateStore {
       width: row.width ?? null,
       height: row.height ?? null,
       version: row.version,
+      changeSeq: Number(row.change_seq || 0),
       updatedAt: row.updated_at,
     }));
   }
 
+  listVfsChanges({ workspace, prefix = '', sinceSeq = 0, includeDeleted = true, limit = 100 }) {
+    const cap = Math.max(1, Math.min(500, Number(limit) || 100));
+    const safeSince = Math.max(0, Number.isFinite(Number(sinceSeq)) ? Math.floor(Number(sinceSeq)) : 0);
+    const likePattern = `${String(prefix || '').replace(/[\\%_]/g, '\\$&')}%`;
+    const deletedClause = includeDeleted ? '' : 'AND deleted_at IS NULL';
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM vfs_files
+         WHERE workspace = ?
+           AND change_seq > ?
+           AND path LIKE ? ESCAPE '\\'
+           ${deletedClause}
+         ORDER BY change_seq ASC
+         LIMIT ?`
+      )
+      .all(workspace, safeSince, likePattern, cap + 1);
+
+    const hasMore = rows.length > cap;
+    const slice = hasMore ? rows.slice(0, cap) : rows;
+    const changes = slice.map((row) => ({
+      seq: Number(row.change_seq || 0),
+      op: row.deleted_at ? 'delete' : 'upsert',
+      workspace: row.workspace,
+      path: row.path,
+      blobHash: row.deleted_at ? null : row.blob_hash,
+      sha256: row.deleted_at ? null : row.blob_hash,
+      etag: row.deleted_at ? null : `"sha256-${row.blob_hash}"`,
+      sizeBytes: row.deleted_at ? 0 : row.size_bytes,
+      mimeType: row.mime_type,
+      tags: parseJsonSafe(row.tags_json, []),
+      width: row.deleted_at ? null : (row.width ?? null),
+      height: row.deleted_at ? null : (row.height ?? null),
+      version: row.version,
+      updatedAt: row.updated_at,
+      deletedAt: row.deleted_at || null,
+    }));
+
+    const nextSeq = changes.length > 0 ? changes[changes.length - 1].seq : Math.max(safeSince, this.getLatestVfsChangeSeq());
+    return {
+      workspace,
+      sinceCursor: `seq:${safeSince}`,
+      nextCursor: `seq:${nextSeq}`,
+      hasMore,
+      changes,
+    };
+  }
+
   softDeleteVfsFile(workspace, filePath) {
+    const ts = nowIso();
+    const seq = this.nextVfsChangeSeq();
     const info = this.db
-      .prepare('UPDATE vfs_files SET deleted_at = ?, updated_at = ? WHERE workspace = ? AND path = ? AND deleted_at IS NULL')
-      .run(nowIso(), nowIso(), workspace, filePath);
+      .prepare('UPDATE vfs_files SET deleted_at = ?, updated_at = ?, change_seq = ? WHERE workspace = ? AND path = ? AND deleted_at IS NULL')
+      .run(ts, ts, seq, workspace, filePath);
     return info.changes > 0;
+  }
+
+  // ---- Revocable VFS Shares Registry ----
+
+  formatShareRow(row) {
+    if (!row) {
+      return null;
+    }
+    return {
+      id: row.id,
+      workspace: row.workspace,
+      path: row.path,
+      blobHash: row.blob_hash,
+      sha256: row.blob_hash,
+      fileName: row.file_name,
+      mimeType: row.mime_type,
+      disposition: row.disposition,
+      maxDownloads: row.max_downloads === null || row.max_downloads === undefined ? null : Number(row.max_downloads),
+      downloadCount: Number(row.download_count || 0),
+      label: row.label || '',
+      createdBy: row.created_by,
+      expiresAt: row.expires_at,
+      revokedAt: row.revoked_at || null,
+      active: !row.revoked_at && new Date(row.expires_at).getTime() > Date.now() && (row.max_downloads === null || Number(row.download_count || 0) < Number(row.max_downloads)),
+      createdAt: row.created_at,
+    };
+  }
+
+  createVfsShare({ workspace, filePath, blobHash, fileName, mimeType, disposition = 'attachment', maxDownloads = null, label = '', createdBy = 'agent', expiresAt }) {
+    const id = makeId('shr');
+    const ts = nowIso();
+    const safeMax = Number.isInteger(maxDownloads) && maxDownloads > 0 ? maxDownloads : null;
+    this.db
+      .prepare(
+        `INSERT INTO vfs_shares (id, workspace, path, blob_hash, file_name, mime_type, disposition, max_downloads, download_count, label, created_by, expires_at, revoked_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, NULL, ?)`
+      )
+      .run(
+        id,
+        workspace,
+        filePath,
+        blobHash,
+        String(fileName || 'file').slice(0, 120),
+        String(mimeType || 'application/octet-stream').slice(0, 120),
+        disposition === 'inline' ? 'inline' : 'attachment',
+        safeMax,
+        String(label || '').slice(0, 120),
+        String(createdBy || 'agent').slice(0, 64),
+        expiresAt,
+        ts
+      );
+    return this.getVfsShare(id);
+  }
+
+  getVfsShare(shareId) {
+    const row = this.db
+      .prepare('SELECT * FROM vfs_shares WHERE id = ?')
+      .get(String(shareId || '').trim());
+    return this.formatShareRow(row);
+  }
+
+  listVfsShares(workspace, { includeRevoked = false, limit = 100 } = {}) {
+    const cap = Math.max(1, Math.min(200, Number(limit) || 100));
+    const rows = includeRevoked
+      ? this.db
+          .prepare('SELECT * FROM vfs_shares WHERE workspace = ? ORDER BY created_at DESC LIMIT ?')
+          .all(workspace, cap)
+      : this.db
+          .prepare('SELECT * FROM vfs_shares WHERE workspace = ? AND revoked_at IS NULL ORDER BY created_at DESC LIMIT ?')
+          .all(workspace, cap);
+    return rows.map((row) => this.formatShareRow(row));
+  }
+
+  revokeVfsShare(workspace, shareId) {
+    const info = this.db
+      .prepare('UPDATE vfs_shares SET revoked_at = ? WHERE workspace = ? AND id = ? AND revoked_at IS NULL')
+      .run(nowIso(), workspace, String(shareId || '').trim());
+    return info.changes > 0;
+  }
+
+  consumeVfsShareDownload(shareId, nowStr = nowIso()) {
+    const id = String(shareId || '').trim();
+    const info = this.db
+      .prepare(
+        `UPDATE vfs_shares
+         SET download_count = download_count + 1
+         WHERE id = ?
+           AND revoked_at IS NULL
+           AND expires_at > ?
+           AND (max_downloads IS NULL OR download_count < max_downloads)`
+      )
+      .run(id, nowStr);
+    if (info.changes === 0) {
+      return { ok: false, share: this.getVfsShare(id) };
+    }
+    return { ok: true, share: this.getVfsShare(id) };
   }
 
   listActiveBlobHashes() {
